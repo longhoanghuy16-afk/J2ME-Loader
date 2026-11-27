@@ -340,6 +340,10 @@ jobs:
 
           print("done")
           PYEOF
+      - name: Create throwaway signing config (required by the build script)
+        run: |
+          keytool -genkeypair -keystore "$PWD/ci.keystore" -alias ci -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=CI"
+          printf 'keyAlias=ci\nkeyPassword=android\nstoreFile=%s/ci.keystore\nstorePassword=android\n' "$PWD" > keystore.properties
       - name: Build APK
         run: chmod +x ./gradlew && ./gradlew assemblePlayDebug
       - uses: actions/upload-artifact@v4
