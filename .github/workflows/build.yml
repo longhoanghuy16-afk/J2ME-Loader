@@ -1,0 +1,351 @@
+name: Build APK with custom host/port
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Add custom host/port feature
+        run: |
+          python3 - . <<'PYEOF'
+          #!/usr/bin/env python3
+          """Adds a per-profile custom host/port override for game socket connections
+          to J2ME Loader. Idempotent; fails loudly if an anchor is not found."""
+          import re
+          import sys
+          from pathlib import Path
+
+          ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
+          SRC = ROOT / "app/src/main"
+
+
+          def java(s):
+              """Source below uses 4-space indents; the project uses tabs."""
+              return re.sub(r"(?m)^( {4})+", lambda m: "\t" * (len(m.group(0)) // 4), s)
+
+
+          def edit(path, old, new, marker):
+              p = SRC / path
+              text = p.read_text(encoding="utf-8")
+              if marker in text:
+                  print("already applied:", path)
+                  return
+              if text.count(old) != 1:
+                  sys.exit("anchor not found exactly once in %s: %r" % (path, old))
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print("patched:", path)
+
+
+          # ---------------------------------------------------------------- new class
+          host_override = java('''/*
+           * Custom host/port override for socket connections.
+           *
+           * Licensed under the Apache License, Version 2.0 (the "License");
+           * you may not use this file except in compliance with the License.
+           * You may obtain a copy of the License at
+           *
+           *     http://www.apache.org/licenses/LICENSE-2.0
+           */
+
+          package org.microemu.cldc.socket;
+
+          /**
+           * Holds the address that replaces every outgoing client socket of the game.
+           * Set from the profile when the MIDlet starts.
+           */
+          public final class HostOverride {
+              private static volatile String host;
+              private static volatile int port;
+
+              private HostOverride() {
+              }
+
+              /**
+               * @param host custom host or IP; null/empty disables the override
+               * @param port custom port; a value outside 1..65535 keeps the game's own port
+               */
+              public static void set(String host, int port) {
+                  String h = host == null ? null : host.trim();
+                  HostOverride.host = (h == null || h.isEmpty()) ? null : h;
+                  HostOverride.port = port;
+              }
+
+              public static void clear() {
+                  host = null;
+                  port = 0;
+              }
+
+              public static boolean isActive() {
+                  return host != null;
+              }
+
+              public static String resolveHost(String original) {
+                  String h = host;
+                  return h != null ? h : original;
+              }
+
+              public static int resolvePort(int original) {
+                  int p = port;
+                  return (host != null && p > 0 && p <= 65535) ? p : original;
+              }
+          }
+          ''')
+          (SRC / "java/org/microemu/cldc/socket/HostOverride.java").write_text(host_override, encoding="utf-8")
+          print("written: HostOverride.java")
+
+          # ------------------------------------------------------------ profile model
+          edit("java/ru/playsoftware/j2meloader/config/ProfileModel.java",
+               java('''    @SerializedName("DisablePause")
+              public boolean disablePause;
+          '''),
+               java('''    @SerializedName("DisablePause")
+              public boolean disablePause;
+
+              /** 0 = keep the game's own address, 1 = custom host/port */
+              @SerializedName("ServerMode")
+              public int serverMode;
+
+              @SerializedName("ServerHost")
+              public String serverHost;
+
+              @SerializedName("ServerPort")
+              public int serverPort;
+          '''),
+               "ServerMode")
+
+          # ------------------------------------------------------- socket connections
+          edit("java/org/microemu/cldc/socket/Connection.java",
+               "return new SocketConnection(host, port);",
+               java('''return new SocketConnection(HostOverride.resolveHost(host),
+                              HostOverride.resolvePort(port));'''),
+               "HostOverride")
+
+          edit("java/org/microemu/cldc/ssl/Connection.java",
+               "socket = factory.createSocket(host, port);",
+               java('''socket = factory.createSocket(
+                                  org.microemu.cldc.socket.HostOverride.resolveHost(host),
+                                  org.microemu.cldc.socket.HostOverride.resolvePort(port));'''),
+               "HostOverride")
+
+          # ------------------------------------------------------------- MicroLoader
+          edit("java/javax/microedition/shell/MicroLoader.java",
+               "Canvas.setShowFps(params.showFps);",
+               java('''Canvas.setShowFps(params.showFps);
+                      if (params.serverMode == 1) {
+                          org.microemu.cldc.socket.HostOverride.set(params.serverHost, params.serverPort);
+                      } else {
+                          org.microemu.cldc.socket.HostOverride.clear();
+                      }'''),
+               "HostOverride")
+
+          # ---------------------------------------------------------- ConfigActivity
+          CA = "java/ru/playsoftware/j2meloader/config/ConfigActivity.java"
+
+          edit(CA,
+               "binding.scaleRatio.addTextChangedListener(new TextWatcher() {",
+               java('''binding.serverModeSelector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                      @Override
+                      public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                          updateServerUi();
+                      }
+
+                      @Override
+                      public void onNothingSelected(AdapterView<?> parent) {
+                      }
+                  });
+                  TextWatcher serverWatcher = new TextWatcher() {
+                      @Override
+                      public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                      }
+
+                      @Override
+                      public void onTextChanged(CharSequence s, int start, int before, int count) {
+                      }
+
+                      @Override
+                      public void afterTextChanged(Editable s) {
+                          updateServerUi();
+                      }
+                  };
+                  binding.serverHost.addTextChangedListener(serverWatcher);
+                  binding.serverPort.addTextChangedListener(serverWatcher);
+                  binding.scaleRatio.addTextChangedListener(new TextWatcher() {'''),
+               "serverModeSelector")
+
+          edit(CA,
+               java('''    private int parseInt(String s) {
+                  return parseInt(s, 10);
+              }'''),
+               java('''    private void updateServerUi() {
+                  boolean custom = binding.serverModeSelector.getSelectedItemPosition() == 1;
+                  binding.serverCustomGroup.setVisibility(custom ? View.VISIBLE : View.GONE);
+                  if (!custom) {
+                      binding.serverStatus.setText(R.string.PREF_SERVER_STATUS_DEFAULT);
+                      return;
+                  }
+                  String host = binding.serverHost.getText().toString().trim();
+                  if (host.isEmpty()) {
+                      binding.serverStatus.setText(R.string.PREF_SERVER_STATUS_EMPTY);
+                      return;
+                  }
+                  int port = parseInt(binding.serverPort.getText().toString());
+                  String portText = (port > 0 && port <= 65535)
+                          ? Integer.toString(port) : getString(R.string.PREF_SERVER_STATUS_PORT_GAME);
+                  binding.serverStatus.setText(getString(R.string.PREF_SERVER_STATUS_CUSTOM, host, portText));
+              }
+
+              private int parseInt(String s) {
+                  return parseInt(s, 10);
+              }'''),
+               "private void updateServerUi")
+
+          edit(CA,
+               java('''        binding.disablePauseToggle.setChecked(params.disablePause);
+                  updateSoundBankSelection();'''),
+               java('''        binding.disablePauseToggle.setChecked(params.disablePause);
+                  binding.serverModeSelector.setSelection(params.serverMode == 1 ? 1 : 0);
+                  binding.serverHost.setText(params.serverHost == null ? "" : params.serverHost);
+                  binding.serverPort.setText(params.serverPort > 0 ? Integer.toString(params.serverPort) : "");
+                  updateServerUi();
+                  updateSoundBankSelection();'''),
+               "params.serverMode == 1 ? 1 : 0")
+
+          edit(CA,
+               java('''            params.disablePause = binding.disablePauseToggle.isChecked();
+          '''),
+               java('''            params.disablePause = binding.disablePauseToggle.isChecked();
+
+                      params.serverMode = binding.serverModeSelector.getSelectedItemPosition() == 1 ? 1 : 0;
+                      params.serverHost = binding.serverHost.getText().toString().trim();
+                      int serverPort = parseInt(binding.serverPort.getText().toString());
+                      params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;
+          '''),
+               "params.serverMode = ")
+
+          # ------------------------------------------------------------------ layout
+          edit("res/layout/activity_config.xml",
+               '''        <!-- Screen -->
+                  <androidx.constraintlayout.widget.ConstraintLayout''',
+               '''        <!-- Game server -->
+                  <LinearLayout
+                      android:id="@+id/server_config_root"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_margin="5dp"
+                      android:background="?attr/bg_config_card"
+                      android:orientation="vertical"
+                      android:padding="5dp">
+
+                      <TextView
+                          style="@style/ConfigTitleTextStyle"
+                          android:layout_width="match_parent"
+                          android:text="@string/PREF_SERVER_OPTIONS" />
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:paddingStart="5dp"
+                          android:paddingEnd="5dp"
+                          android:text="@string/PREF_SERVER_HINT" />
+
+                      <Spinner
+                          android:id="@+id/server_mode_selector"
+                          android:layout_width="match_parent"
+                          android:layout_height="@dimen/height_config_row"
+                          android:entries="@array/server_modes" />
+
+                      <LinearLayout
+                          android:id="@+id/server_custom_group"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="horizontal"
+                          android:visibility="gone">
+
+                          <EditText
+                              android:id="@+id/server_host"
+                              style="@style/EditTextStyle"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:hint="@string/PREF_SERVER_HOST"
+                              android:importantForAutofill="no"
+                              android:inputType="textUri"
+                              android:maxLines="1" />
+
+                          <EditText
+                              android:id="@+id/server_port"
+                              style="@style/EditTextStyle"
+                              android:layout_width="100dp"
+                              android:layout_height="wrap_content"
+                              android:gravity="center"
+                              android:hint="@string/PREF_SERVER_PORT"
+                              android:importantForAutofill="no"
+                              android:inputType="number"
+                              android:maxLength="5"
+                              android:maxLines="1" />
+                      </LinearLayout>
+
+                      <TextView
+                          android:id="@+id/server_status"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:paddingStart="5dp"
+                          android:paddingEnd="5dp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <!-- Screen -->
+                  <androidx.constraintlayout.widget.ConstraintLayout''',
+               "server_config_root")
+
+          # ----------------------------------------------------------------- strings
+          STRINGS = {
+              "values/strings.xml": '''    <string name="PREF_SERVER_OPTIONS">Game server</string>
+              <string name="PREF_SERVER_HINT">Choose the address that replaces every socket connection of this game.</string>
+              <string name="PREF_SERVER_HOST">Host or IP</string>
+              <string name="PREF_SERVER_PORT">Port</string>
+              <string name="PREF_SERVER_STATUS_DEFAULT">Actual connection: the game\\'s own address</string>
+              <string name="PREF_SERVER_STATUS_EMPTY">Actual connection: no custom host entered</string>
+              <string name="PREF_SERVER_STATUS_CUSTOM">Actual connection: %1$s:%2$s</string>
+              <string name="PREF_SERVER_STATUS_PORT_GAME">game port</string>
+              <string-array name="server_modes">
+                  <item>Game default</item>
+                  <item>Custom host / port</item>
+              </string-array>
+          ''',
+              "values-vi/strings.xml": '''    <string name="PREF_SERVER_OPTIONS">Máy chủ game</string>
+              <string name="PREF_SERVER_HINT">Chọn địa chỉ sẽ thay thế mọi kết nối socket của game này.</string>
+              <string name="PREF_SERVER_HOST">Host hoặc IP</string>
+              <string name="PREF_SERVER_PORT">Port</string>
+              <string name="PREF_SERVER_STATUS_DEFAULT">Kết nối thực tế: địa chỉ gốc của game</string>
+              <string name="PREF_SERVER_STATUS_EMPTY">Kết nối thực tế: chưa nhập host tùy chỉnh</string>
+              <string name="PREF_SERVER_STATUS_CUSTOM">Kết nối thực tế: %1$s:%2$s</string>
+              <string name="PREF_SERVER_STATUS_PORT_GAME">port gốc của game</string>
+              <string-array name="server_modes">
+                  <item>Mặc định của game</item>
+                  <item>Tùy chỉnh host / port</item>
+              </string-array>
+          ''',
+          }
+          for rel, block in STRINGS.items():
+              anchor = '    <string name="PREF_SCREEN_OPTIONS">'
+              edit("res/" + rel, anchor, block + anchor, "PREF_SERVER_OPTIONS")
+
+          print("done")
+          PYEOF
+      - name: Build debug APK
+        run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: j2me-loader-host-port-apk
+          path: app/build/outputs/apk/**/*.apk
