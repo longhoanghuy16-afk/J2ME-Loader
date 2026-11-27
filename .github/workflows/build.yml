@@ -1,4 +1,4 @@
-name: Build APK with custom host/port
+name: Build APK 1.8.2 with custom host/port
 
 on:
   workflow_dispatch:
@@ -7,13 +7,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout original J2ME Loader 1.8.2
+        uses: actions/checkout@v4
         with:
-          submodules: recursive
+          repository: nikita36078/J2ME-Loader
+          ref: 1.8.2
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - name: Add custom host/port feature
         run: |
@@ -105,11 +107,11 @@ jobs:
 
           # ------------------------------------------------------------ profile model
           edit("java/ru/playsoftware/j2meloader/config/ProfileModel.java",
-               java('''    @SerializedName("DisablePause")
-              public boolean disablePause;
+               java('''    @SerializedName("FpsLimit")
+              public int fpsLimit;
           '''),
-               java('''    @SerializedName("DisablePause")
-              public boolean disablePause;
+               java('''    @SerializedName("FpsLimit")
+              public int fpsLimit;
 
               /** 0 = keep the game's own address, 1 = custom host/port */
               @SerializedName("ServerMode")
@@ -210,26 +212,21 @@ jobs:
                "private void updateServerUi")
 
           edit(CA,
-               java('''        binding.disablePauseToggle.setChecked(params.disablePause);
-                  updateSoundBankSelection();'''),
-               java('''        binding.disablePauseToggle.setChecked(params.disablePause);
+               "binding.showFpsToggle.setChecked(params.showFps);",
+               java('''binding.showFpsToggle.setChecked(params.showFps);
                   binding.serverModeSelector.setSelection(params.serverMode == 1 ? 1 : 0);
                   binding.serverHost.setText(params.serverHost == null ? "" : params.serverHost);
                   binding.serverPort.setText(params.serverPort > 0 ? Integer.toString(params.serverPort) : "");
-                  updateServerUi();
-                  updateSoundBankSelection();'''),
+                  updateServerUi();'''),
                "params.serverMode == 1 ? 1 : 0")
 
           edit(CA,
-               java('''            params.disablePause = binding.disablePauseToggle.isChecked();
-          '''),
-               java('''            params.disablePause = binding.disablePauseToggle.isChecked();
-
+               "params.showFps = binding.showFpsToggle.isChecked();",
+               java('''params.showFps = binding.showFpsToggle.isChecked();
                       params.serverMode = binding.serverModeSelector.getSelectedItemPosition() == 1 ? 1 : 0;
                       params.serverHost = binding.serverHost.getText().toString().trim();
                       int serverPort = parseInt(binding.serverPort.getText().toString());
-                      params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;
-          '''),
+                      params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;'''),
                "params.serverMode = ")
 
           # ------------------------------------------------------------------ layout
@@ -343,9 +340,9 @@ jobs:
 
           print("done")
           PYEOF
-      - name: Build debug APK
-        run: chmod +x ./gradlew && ./gradlew assembleDebug
+      - name: Build APK
+        run: chmod +x ./gradlew && ./gradlew assemblePlayDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: j2me-loader-host-port-apk
-          path: app/build/outputs/apk/**/*.apk
+          name: j2me-loader-1.8.2-host-port-apk
+          path: app/build/outputs/apk/play/debug/*.apk
