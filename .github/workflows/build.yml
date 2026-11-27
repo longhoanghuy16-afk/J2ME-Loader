@@ -344,9 +344,13 @@ jobs:
         run: |
           keytool -genkeypair -keystore "$PWD/ci.keystore" -alias ci -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=CI"
           printf 'keyAlias=ci\nkeyPassword=android\nstoreFile=%s/ci.keystore\nstorePassword=android\n' "$PWD" > keystore.properties
-      - name: Build APK
-        run: chmod +x ./gradlew && ./gradlew assemblePlayDebug
+      - name: Give the release build its own app id (installs next to the original)
+        run: |
+          sed -i "s/^\([[:space:]]*\)shrinkResources true/\1shrinkResources true\n\1applicationIdSuffix '.hostport'/" app/build.gradle
+          grep -n "applicationIdSuffix" app/build.gradle
+      - name: Build optimized release APK
+        run: chmod +x ./gradlew && ./gradlew assemblePlayRelease
       - uses: actions/upload-artifact@v4
         with:
           name: j2me-loader-1.8.2-host-port-apk
-          path: app/build/outputs/apk/play/debug/*.apk
+          path: app/build/outputs/apk/play/release/*.apk
