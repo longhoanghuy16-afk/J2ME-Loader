@@ -12,6 +12,7 @@ jobs:
         with:
           repository: nikita36078/J2ME-Loader
           ref: 1.9.1
+          submodules: recursive
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
