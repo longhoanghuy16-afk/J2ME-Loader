@@ -1,4 +1,4 @@
-name: Build APK 1.9.1 with custom host/port
+name: Build APK 1.8.2 with host/port + keyboard chat tap
 
 on:
   workflow_dispatch:
@@ -7,16 +7,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout original J2ME Loader 1.9.1
+      - name: Checkout original J2ME Loader 1.8.2
         uses: actions/checkout@v4
         with:
           repository: nikita36078/J2ME-Loader
-          ref: 1.9.1
+          ref: 1.8.2
           submodules: recursive
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - name: Add custom host/port feature
         run: |
@@ -339,6 +339,247 @@ jobs:
               anchor = '    <string name="PREF_SCREEN_OPTIONS">'
               edit("res/" + rel, anchor, block + anchor, "PREF_SERVER_OPTIONS")
 
+          # ===================================================================
+          # Feature 2: keyboard toolbar button also taps a point of the game
+          # (for example the in-game chat button), so the chat box opens together
+          # with the soft keyboard.
+          # ===================================================================
+
+          # ---------------------------------------------------------- holder class
+          keyboard_tap = java('''/*
+           * Point of the game screen that is tapped together with the keyboard button.
+           *
+           * Licensed under the Apache License, Version 2.0 (the "License");
+           * you may not use this file except in compliance with the License.
+           * You may obtain a copy of the License at
+           *
+           *     http://www.apache.org/licenses/LICENSE-2.0
+           */
+
+          package ru.playsoftware.j2meloader.config;
+
+          /**
+           * Set from the profile when the MIDlet starts and read by the toolbar
+           * keyboard button. Coordinates are percents of the game screen size.
+           */
+          public final class KeyboardTap {
+              private static volatile boolean enabled;
+              private static volatile int xPercent;
+              private static volatile int yPercent;
+
+              private KeyboardTap() {
+              }
+
+              public static void set(boolean enabled, int x, int y) {
+                  KeyboardTap.enabled = enabled;
+                  xPercent = x;
+                  yPercent = y;
+              }
+
+              public static boolean isEnabled() {
+                  return enabled && xPercent > 0 && xPercent <= 100 && yPercent > 0 && yPercent <= 100;
+              }
+
+              public static int getX() {
+                  return xPercent;
+              }
+
+              public static int getY() {
+                  return yPercent;
+              }
+          }
+          ''')
+          (SRC / "java/ru/playsoftware/j2meloader/config/KeyboardTap.java").write_text(keyboard_tap, encoding="utf-8")
+          print("written: KeyboardTap.java")
+
+          # ------------------------------------------------------------ profile model
+          edit("java/ru/playsoftware/j2meloader/config/ProfileModel.java",
+               java('''    @SerializedName("ServerPort")
+              public int serverPort;
+          '''),
+               java('''    @SerializedName("ServerPort")
+              public int serverPort;
+
+              /** Tap a point of the game screen together with the keyboard button */
+              @SerializedName("KbTapEnabled")
+              public boolean kbTapEnabled;
+
+              /** Tap position in percents of the game screen width */
+              @SerializedName("KbTapX")
+              public int kbTapX;
+
+              /** Tap position in percents of the game screen height */
+              @SerializedName("KbTapY")
+              public int kbTapY;
+          '''),
+               "KbTapEnabled")
+
+          # ------------------------------------------------------------------ Canvas
+          edit("java/javax/microedition/lcdui/Canvas.java",
+               "public void postKeyPressed(int keyCode) {",
+               java('''/**
+               * Sends a short tap to the game at the given point.
+               *
+               * @param percentX horizontal position in percents of the screen width
+               * @param percentY vertical position in percents of the screen height
+               */
+              public void postTap(int percentX, int percentY) {
+                  final int cX = Math.round(width * percentX / 100f);
+                  final int cY = Math.round(height * percentY / 100f);
+                  Display.postEvent(CanvasEvent.getInstance(this, CanvasEvent.POINTER_PRESSED, 0, cX, cY));
+                  new Handler(Looper.getMainLooper()).postDelayed(() ->
+                          Display.postEvent(CanvasEvent.getInstance(Canvas.this,
+                                  CanvasEvent.POINTER_RELEASED, 0, cX, cY)), 80);
+              }
+
+              public void postKeyPressed(int keyCode) {'''),
+               "public void postTap(")
+
+          # ------------------------------------------------------------- MicroLoader
+          edit("java/javax/microedition/shell/MicroLoader.java",
+               "Canvas.setShowFps(params.showFps);",
+               java('''Canvas.setShowFps(params.showFps);
+                      ru.playsoftware.j2meloader.config.KeyboardTap.set(
+                              params.kbTapEnabled, params.kbTapX, params.kbTapY);'''),
+               "KeyboardTap")
+
+          # ----------------------------------------------------------- MicroActivity
+          edit("java/javax/microedition/shell/MicroActivity.java",
+               "} else if (id == R.id.action_ime_keyboard) {",
+               java('''} else if (id == R.id.action_ime_keyboard) {
+                      if (ru.playsoftware.j2meloader.config.KeyboardTap.isEnabled() && current instanceof Canvas) {
+                          androidx.core.view.WindowInsetsCompat rootInsets = androidx.core.view.ViewCompat.getRootWindowInsets(binding.displayableContainer);
+                          boolean imeShown = rootInsets != null && rootInsets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime());
+                          if (!imeShown) {
+                              ((Canvas) current).postTap(ru.playsoftware.j2meloader.config.KeyboardTap.getX(),
+                                      ru.playsoftware.j2meloader.config.KeyboardTap.getY());
+                          }
+                      }'''),
+               "KeyboardTap")
+
+          # ---------------------------------------------------------- ConfigActivity
+          edit(CA,
+               "binding.serverModeSelector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {",
+               java('''binding.keyboardTapToggle.setOnCheckedChangeListener((b, checked) -> updateKeyboardTapUi());
+                  binding.serverModeSelector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {'''),
+               "keyboardTapToggle.setOnCheckedChangeListener")
+
+          edit(CA,
+               "private void updateServerUi() {",
+               java('''private void updateKeyboardTapUi() {
+                  binding.keyboardTapGroup.setVisibility(binding.keyboardTapToggle.isChecked() ? View.VISIBLE : View.GONE);
+              }
+
+              private void updateServerUi() {'''),
+               "private void updateKeyboardTapUi")
+
+          edit(CA,
+               'binding.serverPort.setText(params.serverPort > 0 ? Integer.toString(params.serverPort) : "");',
+               java('''binding.serverPort.setText(params.serverPort > 0 ? Integer.toString(params.serverPort) : "");
+                  binding.keyboardTapToggle.setChecked(params.kbTapEnabled);
+                  binding.keyboardTapX.setText(params.kbTapX > 0 ? Integer.toString(params.kbTapX) : "");
+                  binding.keyboardTapY.setText(params.kbTapY > 0 ? Integer.toString(params.kbTapY) : "");
+                  updateKeyboardTapUi();'''),
+               "params.kbTapEnabled)")
+
+          edit(CA,
+               "params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;",
+               java('''params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;
+                      params.kbTapEnabled = binding.keyboardTapToggle.isChecked();
+                      params.kbTapX = Math.max(0, Math.min(100, parseInt(binding.keyboardTapX.getText().toString())));
+                      params.kbTapY = Math.max(0, Math.min(100, parseInt(binding.keyboardTapY.getText().toString())));'''),
+               "params.kbTapEnabled = ")
+
+          # ------------------------------------------------------------------ layout
+          edit("res/layout/activity_config.xml",
+               "        <!-- Game server -->",
+               '''        <!-- Keyboard button tap -->
+                  <LinearLayout
+                      android:id="@+id/keyboard_tap_root"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_margin="5dp"
+                      android:background="?attr/bg_config_card"
+                      android:orientation="vertical"
+                      android:padding="5dp">
+
+                      <TextView
+                          style="@style/ConfigTitleTextStyle"
+                          android:layout_width="match_parent"
+                          android:text="@string/PREF_KBTAP_OPTIONS" />
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:paddingStart="5dp"
+                          android:paddingEnd="5dp"
+                          android:text="@string/PREF_KBTAP_HINT" />
+
+                      <com.google.android.material.switchmaterial.SwitchMaterial
+                          android:id="@+id/keyboard_tap_toggle"
+                          style="@style/SwitchStyle"
+                          android:layout_width="match_parent"
+                          android:layout_height="@dimen/height_config_row"
+                          android:checked="false"
+                          android:text="@string/PREF_KBTAP_TOGGLE" />
+
+                      <LinearLayout
+                          android:id="@+id/keyboard_tap_group"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="horizontal"
+                          android:visibility="gone">
+
+                          <EditText
+                              android:id="@+id/keyboard_tap_x"
+                              style="@style/EditTextStyle"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:gravity="center"
+                              android:hint="@string/PREF_KBTAP_X"
+                              android:importantForAutofill="no"
+                              android:inputType="number"
+                              android:maxLength="3"
+                              android:maxLines="1" />
+
+                          <EditText
+                              android:id="@+id/keyboard_tap_y"
+                              style="@style/EditTextStyle"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:gravity="center"
+                              android:hint="@string/PREF_KBTAP_Y"
+                              android:importantForAutofill="no"
+                              android:inputType="number"
+                              android:maxLength="3"
+                              android:maxLines="1" />
+                      </LinearLayout>
+                  </LinearLayout>
+
+                  <!-- Game server -->''',
+               "keyboard_tap_root")
+
+          # ----------------------------------------------------------------- strings
+          KBTAP_STRINGS = {
+              "values/strings.xml": '''    <string name="PREF_KBTAP_OPTIONS">Keyboard button + chat</string>
+              <string name="PREF_KBTAP_HINT">When you press the keyboard button on the toolbar, also tap a point of the game screen (for example the chat button). Enter the point as percents of the screen width (X) and height (Y).</string>
+              <string name="PREF_KBTAP_TOGGLE">Tap the game with the keyboard button</string>
+              <string name="PREF_KBTAP_X">X (%)</string>
+              <string name="PREF_KBTAP_Y">Y (%)</string>
+          ''',
+              "values-vi/strings.xml": '''    <string name="PREF_KBTAP_OPTIONS">Nút bàn phím kèm mở chat</string>
+              <string name="PREF_KBTAP_HINT">Khi bấm nút bàn phím trên thanh công cụ, app đồng thời chạm vào một điểm trên màn hình game (ví dụ nút chat). Nhập điểm đó theo % chiều rộng (X) và % chiều cao (Y) của màn hình.</string>
+              <string name="PREF_KBTAP_TOGGLE">Bấm bàn phím kèm chạm vào game</string>
+              <string name="PREF_KBTAP_X">X (%)</string>
+              <string name="PREF_KBTAP_Y">Y (%)</string>
+          ''',
+          }
+          for rel, block in KBTAP_STRINGS.items():
+              anchor = '    <string name="PREF_SERVER_OPTIONS">'
+              edit("res/" + rel, anchor, block + anchor, "PREF_KBTAP_OPTIONS")
+
           print("done")
           PYEOF
       - name: Create signing config
@@ -361,5 +602,5 @@ jobs:
         run: chmod +x ./gradlew && ./gradlew assemblePlayRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: j2me-loader-1.9.1-host-port-apk
+          name: j2me-loader-1.8.2-host-port-apk
           path: app/build/outputs/apk/play/release/*.apk
