@@ -1,4 +1,4 @@
-name: Build APK 1.8.2 with host/port + keyboard chat tap
+name: Build APK 1.8.2 host/port + chat tap + NST keypad
 
 on:
   workflow_dispatch:
@@ -579,6 +579,291 @@ jobs:
           for rel, block in KBTAP_STRINGS.items():
               anchor = '    <string name="PREF_SERVER_OPTIONS">'
               edit("res/" + rel, anchor, block + anchor, "PREF_KBTAP_OPTIONS")
+
+          # ===================================================================
+          # Feature 3: "NST" virtual keyboard: F1/F2/HP/MP/Tab/Size/OK layout
+          # ===================================================================
+          VK = "java/javax/microedition/lcdui/keyboard/VirtualKeyboard.java"
+
+          edit(VK,
+               "private static final int KEYBOARD_SIZE = 28;",
+               java('''private static final int KEYBOARD_SIZE = 30;
+              private static final int KEY_TAB = 28;
+              private static final int KEY_SIZE = 29;
+              private static final int KEY_CODE_TAB = -1001;
+              private static final int KEY_CODE_SIZE = -1002;
+              private static final int TYPE_NST = 7;'''),
+               "TYPE_NST = 7")
+
+          edit(VK,
+               java('''            KEY_POUND
+              }, {
+                      KEY_FIRE'''),
+               java('''            KEY_POUND,
+                      KEY_TAB,
+                      KEY_SIZE
+              }, {
+                      KEY_FIRE'''),
+               "KEY_TAB,\n")
+
+          edit(VK, 'keypad[KEY_STAR] = new VirtualKey(Canvas.KEY_STAR, "*");',
+               'keypad[KEY_STAR] = new VirtualKey(Canvas.KEY_STAR, "HP");', 'Canvas.KEY_STAR, "HP"')
+          edit(VK, 'keypad[KEY_POUND] = new VirtualKey(Canvas.KEY_POUND, "#");',
+               'keypad[KEY_POUND] = new VirtualKey(Canvas.KEY_POUND, "MP");', 'Canvas.KEY_POUND, "MP"')
+          edit(VK, 'keypad[KEY_SOFT_LEFT] = new VirtualKey(Canvas.KEY_SOFT_LEFT, "L");',
+               'keypad[KEY_SOFT_LEFT] = new VirtualKey(Canvas.KEY_SOFT_LEFT, "F1");', 'Canvas.KEY_SOFT_LEFT, "F1"')
+          edit(VK, 'keypad[KEY_SOFT_RIGHT] = new VirtualKey(Canvas.KEY_SOFT_RIGHT, "R");',
+               'keypad[KEY_SOFT_RIGHT] = new VirtualKey(Canvas.KEY_SOFT_RIGHT, "F2");', 'Canvas.KEY_SOFT_RIGHT, "F2"')
+          edit(VK, 'keypad[KEY_FIRE] = new VirtualKey(Canvas.KEY_FIRE, "F");',
+               'keypad[KEY_FIRE] = new VirtualKey(Canvas.KEY_FIRE, "OK");', 'Canvas.KEY_FIRE, "OK"')
+
+          edit(VK, "keypad[KEY_MENU] = new MenuKey();",
+               java('''keypad[KEY_MENU] = new MenuKey();
+                  keypad[KEY_TAB] = new TabKey();
+                  keypad[KEY_SIZE] = new SizeKey();'''),
+               "new TabKey()")
+
+          edit(VK,
+               java('''        resetLayout(layoutVariant);
+                  if (layoutVariant == TYPE_CUSTOM) {'''),
+               java('''        if (layoutVariant == TYPE_NUM_ARR) {
+                      layoutVariant = TYPE_NST;
+                  }
+                  resetLayout(layoutVariant);
+                  if (layoutVariant == TYPE_CUSTOM) {'''),
+               "layoutVariant = TYPE_NST;")
+
+          edit(VK, "private int layoutVariant;",
+               "private int layoutVariant;\n\tprivate float keyGap;",
+               "private float keyGap;")
+
+          edit(VK,
+               java('''            case TYPE_NUM_ARR:
+                      default:'''),
+               java('''            case TYPE_NST:
+                          Arrays.fill(keyScales, 1.0f);
+
+                          setSnap(KEY_DOWN_RIGHT, SCREEN, RectSnap.INT_SOUTHEAST, true);
+                          setSnap(KEY_DOWN, KEY_DOWN_RIGHT, RectSnap.EXT_WEST, true);
+                          setSnap(KEY_DOWN_LEFT, KEY_DOWN, RectSnap.EXT_WEST, true);
+                          setSnap(KEY_LEFT, KEY_DOWN_LEFT, RectSnap.EXT_NORTH, true);
+                          setSnap(KEY_RIGHT, KEY_DOWN_RIGHT, RectSnap.EXT_NORTH, true);
+                          setSnap(KEY_UP_RIGHT, KEY_RIGHT, RectSnap.EXT_NORTH, true);
+                          setSnap(KEY_UP, KEY_UP_RIGHT, RectSnap.EXT_WEST, true);
+                          setSnap(KEY_UP_LEFT, KEY_UP, RectSnap.EXT_WEST, true);
+                          setSnap(KEY_FIRE, KEY_DOWN_RIGHT, RectSnap.EXT_NORTHWEST, true);
+                          setSnap(KEY_TAB, SCREEN, RectSnap.INT_SOUTHWEST, true);
+                          setSnap(KEY_SIZE, KEY_TAB, RectSnap.EXT_EAST, true);
+                          setSnap(KEY_STAR, KEY_TAB, RectSnap.EXT_NORTH, true);
+                          setSnap(KEY_POUND, KEY_SIZE, RectSnap.EXT_NORTH, true);
+                          setSnap(KEY_SOFT_LEFT, KEY_STAR, RectSnap.EXT_NORTH, true);
+                          setSnap(KEY_SOFT_RIGHT, KEY_POUND, RectSnap.EXT_NORTH, true);
+
+                          setSnap(KEY_NUM0, KEY_SIZE, RectSnap.EXT_NORTH, false);
+                          for (int i = KEY_NUM1; i <= KEY_NUM9; i++) {
+                              setSnap(i, KEY_SOFT_LEFT, RectSnap.EXT_NORTH, false);
+                          }
+                          setSnap(KEY_D, KEY_SOFT_LEFT, RectSnap.EXT_NORTH, false);
+                          setSnap(KEY_C, KEY_SOFT_RIGHT, RectSnap.EXT_NORTH, false);
+                          setSnap(KEY_A, SCREEN, RectSnap.INT_NORTHWEST, false);
+                          setSnap(KEY_B, SCREEN, RectSnap.INT_NORTHEAST, false);
+                          setSnap(KEY_MENU, KEY_UP, RectSnap.EXT_NORTH, false);
+                          break;
+                      case TYPE_NUM_ARR:
+                      default:'''),
+               "case TYPE_NST:")
+
+          edit(VK,
+               java('''        snapRadius = keyScales[0];
+                  for (int i = 1; i < keyScales.length; i++) {
+                      if (keyScales[i] < snapRadius) {
+                          snapRadius = keyScales[i];
+                      }
+                  }
+
+                  float keySize = getKeySize(screen.width(), screen.height());
+                  snapRadius = keySize * snapRadius / 4;
+                  this.keySize = keySize;
+          '''),
+               java('''        float keySize = getKeySize(screen.width(), screen.height());
+                  fitRowsToBand(keySize, screen.bottom - bottom);
+                  snapRadius = keyScales[0];
+                  for (int i = 1; i < keyScales.length; i++) {
+                      if (keyScales[i] < snapRadius) {
+                          snapRadius = keyScales[i];
+                      }
+                  }
+
+                  snapRadius = keySize * snapRadius / 4;
+                  this.keySize = keySize;
+                  keyGap = layoutVariant == TYPE_NST ? keySize * 0.043f : 0;
+                  if (layoutVariant == TYPE_NST && layoutEditMode == LAYOUT_EOF) {
+                      keypad[KEY_SIZE].snapOffset.x = keySize * 0.25f;
+                  }
+          '''),
+               "fitRowsToBand(keySize")
+
+          edit(VK,
+               "private float getKeySize(float screenWidth, float screenHeight) {",
+               java('''/**
+               * Stretches the key rows so that they fill the band below the game screen.
+               */
+              private void fitRowsToBand(float keySize, float bandHeight) {
+                  int rows = layoutVariant == TYPE_NST ? 3 : (layoutVariant == TYPE_NUM_ARR ? 4 : 0);
+                  if (rows == 0 || layoutEditMode != LAYOUT_EOF) {
+                      return;
+                  }
+                  float scale = bandHeight / rows / keySize;
+                  if (scale < 0.5f) {
+                      scale = 1.0f;
+                  }
+                  for (int i = 1; i < keyScales.length; i += 2) {
+                      keyScales[i] = scale;
+                  }
+              }
+
+              private float getKeySize(float screenWidth, float screenHeight) {'''),
+               "private void fitRowsToBand")
+
+          edit(VK, "final RectF rect = new RectF();",
+               "final RectF rect = new RectF();\n\t\tfinal RectF shape = new RectF();",
+               "final RectF shape")
+
+          edit(VK,
+               java('''            switch (settings.vkButtonShape) {
+                          case ROUND_RECT_SHAPE:
+                              g.fillRoundRect(rect, corners, corners);
+                              g.drawRoundRect(rect, corners, corners);
+                              break;
+                          case RECT_SHAPE:
+                              g.fillRect(rect);
+                              g.drawRect(rect);
+                              break;
+                          case OVAL_SHAPE:
+                              g.fillArc(rect, 0, 360);
+                              g.drawArc(rect, 0, 360);
+                              break;
+                      }'''),
+               java('''            RectF r = rect;
+                      if (keyGap > 0) {
+                          shape.set(rect.left + keyGap, rect.top + keyGap, rect.right - keyGap, rect.bottom - keyGap);
+                          r = shape;
+                      }
+                      switch (settings.vkButtonShape) {
+                          case ROUND_RECT_SHAPE:
+                              g.fillRoundRect(r, corners, corners);
+                              g.drawRoundRect(r, corners, corners);
+                              break;
+                          case RECT_SHAPE:
+                              g.fillRect(r);
+                              g.drawRect(r);
+                              break;
+                          case OVAL_SHAPE:
+                              g.fillArc(r, 0, 360);
+                              g.drawArc(r, 0, 360);
+                              break;
+                      }'''),
+               "RectF r = rect;")
+
+          edit(VK,
+               "private class MenuKey extends VirtualKey {",
+               java('''private abstract class ActionKey extends VirtualKey {
+
+                  ActionKey(int keyCode, String label) {
+                      super(keyCode, label);
+                  }
+
+                  abstract void onAction();
+
+                  @Override
+                  protected void onDown() {
+                      selected = true;
+                  }
+
+                  @Override
+                  public void onUp() {
+                      if (!selected) {
+                          return;
+                      }
+                      selected = false;
+                      onAction();
+                  }
+
+                  @Override
+                  public void run() {
+                  }
+              }
+
+              /**
+               * Presses the game's own "menu" key (read from the game's lib.Canvas class).
+               */
+              private class TabKey extends ActionKey {
+                  private volatile boolean holding;
+
+                  TabKey() {
+                      super(KEY_CODE_TAB, "Tab");
+                  }
+
+                  private Class<?> findGameCanvas(Class<?> cls) {
+                      while (cls != null) {
+                          if ("lib.Canvas".equals(cls.getName())) {
+                              return cls;
+                          }
+                          cls = cls.getSuperclass();
+                      }
+                      return null;
+                  }
+
+                  @Override
+                  void onAction() {
+                      final Canvas canvas = target;
+                      Class<?> gameCanvas = canvas == null ? null : findGameCanvas(canvas.getClass());
+                      if (gameCanvas == null) {
+                          final MicroActivity activity = ContextHolder.getActivity();
+                          if (activity != null) {
+                              activity.runOnUiThread(() -> android.widget.Toast.makeText(activity,
+                                      "Game nay khong ho tro phim Tab", android.widget.Toast.LENGTH_SHORT).show());
+                          }
+                          return;
+                      }
+                      if (holding) {
+                          return;
+                      }
+                      int key = Canvas.KEY_STAR;
+                      long wait = 500;
+                      try {
+                          key = gameCanvas.getField("menukey").getInt(null);
+                          wait = gameCanvas.getField("waittime").getLong(null);
+                      } catch (Exception e) {
+                          android.util.Log.w("VirtualKeyboard", "TabKey: using default key and time", e);
+                      }
+                      final int menuKey = key;
+                      holding = true;
+                      canvas.postKeyPressed(menuKey);
+                      handler.postDelayed(() -> {
+                          canvas.postKeyReleased(menuKey);
+                          holding = false;
+                      }, wait + 300);
+                  }
+              }
+
+              /**
+               * Switches between the compact (NST) and the full numeric layout.
+               */
+              private class SizeKey extends ActionKey {
+
+                  SizeKey() {
+                      super(KEY_CODE_SIZE, "Size");
+                  }
+
+                  @Override
+                  void onAction() {
+                      setLayout(layoutVariant == TYPE_NST ? TYPE_NUM_ARR : TYPE_NST);
+                  }
+              }
+
+              private class MenuKey extends VirtualKey {'''),
+               "private class TabKey")
 
           print("done")
           PYEOF
