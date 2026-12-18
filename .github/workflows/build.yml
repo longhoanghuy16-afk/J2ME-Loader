@@ -1,4 +1,4 @@
-name: Build APK 1.8.2 host/port + NST keypad + NST tabs
+name: Build APK 1.8.2 host/port + NST keypad + NST tabs v14
 
 on:
   workflow_dispatch:
@@ -940,6 +940,11 @@ jobs:
                           if (state != UNINITIALIZED) {
                               break;
                           }
+                          // loading a game is heavy: keep it from stealing CPU from the UI
+                          final boolean lower = SlotRegistry.count() > 1;
+                          if (lower) {
+                              Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                          }
                           try {
                               midlet = microLoader.loadMIDlet(this.mainClass);
                               state = PAUSED;
@@ -949,6 +954,10 @@ jobs:
                                   break;
                               }
                               throw new RuntimeException("Init midlet failed", t);
+                          } finally {
+                              if (lower) {
+                                  Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT);
+                              }
                           }
                           break;
                       case START:
@@ -1007,6 +1016,105 @@ jobs:
               }
           }
           '''
+          NEW['NetworkSession.java'] = r'''package javax.microedition.shell;
+
+          import java.io.IOException;
+          import java.net.DatagramSocket;
+          import java.net.ServerSocket;
+          import java.net.Socket;
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.LinkedHashSet;
+          import java.util.Set;
+
+          /**
+           * The sockets opened by one game window. They are all closed together when the
+           * window is closed, so the game really disconnects (the account goes offline).
+           */
+          public final class NetworkSession {
+              private final int slot;
+              private final Set<Object> resources = new LinkedHashSet<>();
+              private boolean closed;
+
+              NetworkSession(int slot) {
+                  this.slot = slot;
+              }
+
+              /** Registers a socket of the window bound to the calling thread. */
+              public static void trackCurrent(Object socket) throws IOException {
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      session.network().track(socket);
+                  }
+              }
+
+              /** Same, for places that cannot throw: a socket of a closing window is just closed. */
+              public static void trackCurrentQuietly(Object socket) {
+                  try {
+                      trackCurrent(socket);
+                  } catch (IOException ignored) {
+                  }
+              }
+
+              synchronized void track(Object socket) throws IOException {
+                  if (closed) {
+                      closeQuietly(socket);
+                      throw new IOException("Cua so " + (slot + 1) + " dang dong");
+                  }
+                  // forget the sockets the game already closed
+                  if (resources.size() >= 16) {
+                      for (Iterator<Object> it = resources.iterator(); it.hasNext(); ) {
+                          if (isClosed(it.next())) {
+                              it.remove();
+                          }
+                      }
+                  }
+                  resources.add(socket);
+              }
+
+              /** Closes every socket of the window and refuses new ones. */
+              void shutdown() {
+                  ArrayList<Object> list;
+                  synchronized (this) {
+                      if (closed) {
+                          return;
+                      }
+                      closed = true;
+                      list = new ArrayList<>(resources);
+                      resources.clear();
+                  }
+                  for (Object o : list) {
+                      closeQuietly(o);
+                  }
+              }
+
+              private static boolean isClosed(Object o) {
+                  if (o instanceof Socket) {
+                      return ((Socket) o).isClosed();
+                  }
+                  if (o instanceof ServerSocket) {
+                      return ((ServerSocket) o).isClosed();
+                  }
+                  if (o instanceof DatagramSocket) {
+                      return ((DatagramSocket) o).isClosed();
+                  }
+                  return true;
+              }
+
+              private static void closeQuietly(Object o) {
+                  try {
+                      if (o instanceof Socket) {
+                          ((Socket) o).close();
+                      } else if (o instanceof ServerSocket) {
+                          ((ServerSocket) o).close();
+                      } else if (o instanceof DatagramSocket) {
+                          ((DatagramSocket) o).close();
+                      }
+                  } catch (Throwable ignored) {
+                  }
+              }
+          }
+          '''
           NEW['SlotCell.java'] = r'''package javax.microedition.shell;
 
           import android.content.Context;
@@ -1048,6 +1156,20 @@ jobs:
                   placeholder.setBackgroundColor(0xFFBDBDBD);
                   addView(placeholder, new FrameLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+              }
+
+              /** Shows "opening..." while the game of this window is being loaded (taps are ignored). */
+              public void showLoading() {
+                  removeAllViews();
+                  TextView t = new TextView(getContext());
+                  t.setText("\u0110ang m\u1edf game\u2026");
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(18);
+                  t.setGravity(Gravity.CENTER);
+                  t.setBackgroundColor(0xFF37474F);
+                  addView(t, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  placeholder = null;
               }
 
               public void clearPlaceholder() {
@@ -1226,9 +1348,15 @@ jobs:
               private final HashMap<String, String> systemProperties = new HashMap<>();
               private final LinkedHashSet<Timer> timers = new LinkedHashSet<>();
               private VirtualKeyboard vk;
+              private final NetworkSession networkSession;
 
               SlotSession(int slot) {
                   this.slot = slot;
+                  this.networkSession = new NetworkSession(slot);
+              }
+
+              public NetworkSession network() {
+                  return networkSession;
               }
 
               public synchronized EventQueue eventQueue() {
@@ -1340,6 +1468,8 @@ jobs:
                   if (!closing.compareAndSet(false, true)) {
                       return;
                   }
+                  // disconnect the game from the server first
+                  networkSession.shutdown();
                   Timer[] list;
                   synchronized (timers) {
                       list = timers.toArray(new Timer[0]);
@@ -1551,7 +1681,7 @@ jobs:
               print("written:", rel)
 
 
-          for _name in ("SlotRegistry", "SlotSession", "SlotCell", "SlotTabBar"):
+          for _name in ("SlotRegistry", "SlotSession", "SlotCell", "SlotTabBar", "NetworkSession"):
               write_new(SH + _name + ".java", java(NEW[_name + ".java"]), "class " + _name)
           (SRC / "java/org/microemu/cldc/socket/HostOverride.java").write_text(java(NEW["HostOverride.java"]), encoding="utf-8")
           print("written: HostOverride.java (per window)")
@@ -2374,7 +2504,9 @@ jobs:
                       showMidletDialog(midletsNameArray, midletsClassArray);'''),
                java('''            MidletThread.create(loader, midletsClassArray[0]);
                   } else {
-                      showMidletDialog(loader, session, midletsNameArray, midletsClassArray);'''), "showMidletDialog(loader, session,")
+                      final String[] names = midletsNameArray;
+                      final String[] classes = midletsClassArray;
+                      runOnUiThread(() -> showMidletDialog(loader, session, names, classes));'''), "showMidletDialog(loader, session,")
           jedit(MA, "    private void showMidletDialog(String[] names, final String[] classes) {",
                "    private void showMidletDialog(final MicroLoader loader, final SlotSession session, String[] names, final String[] classes) {",
                "final MicroLoader loader, final SlotSession session")
@@ -2595,7 +2727,9 @@ jobs:
                   if (vk != null && f != null && f.microLoader != null) {
                       setOrientation(vk.isPhone() ? ORIENTATION_PORTRAIT : f.microLoader.getOrientation());
                   }
-                  applyChrome(current);
+                  if (current != null) {
+                      applyChrome(current);
+                  }
               }
 
               /** Toolbar, status bar and overlay position for the displayable of the focused window. */
@@ -2853,8 +2987,8 @@ jobs:
                   return new File(converted.getParent() + Config.MIDLET_CONFIGS_DIR + dir.getName()).exists();
               }
 
-              private void launchSlot(int slot, String path, String name) {
-                  SlotCell cell = cellOf(slot);
+              private void launchSlot(final int slot, final String path, final String name) {
+                  final SlotCell cell = cellOf(slot);
                   if (cell == null) {
                       return;
                   }
@@ -2862,39 +2996,60 @@ jobs:
                       toast("Game " + name + " ch\u01b0a c\u00f3 c\u1ea5u h\u00ecnh. H\u00e3y m\u1edf game n\u00e0y m\u1ed9t l\u1ea7n t\u1eeb danh s\u00e1ch game tr\u01b0\u1edbc.");
                       return;
                   }
-                  SlotSession session = null;
+                  final SlotSession session;
                   try {
                       session = SlotRegistry.create(slot);
-                      session.initializeApp(path, name);
-                      SlotRegistry.bind(session);
-                      cell.clearPlaceholder();
-                      session.container = cell;
-                      MicroLoader loader = new MicroLoader(this, path);
-                      if (!loader.init()) {
-                          throw new IllegalStateException("no config");
-                      }
-                      loader.applySessionConfiguration();
-                      loader.applyKeyboardConfiguration();
-                      session.microLoader = loader;
-                      SlotRegistry.setFocusedSlot(slot);
-                      showFocusedSlot();
-                      onSlotFocusChanged();
-                      loadMIDlet(loader);
-                      MidletThread.resumeApp();
-                  } catch (Throwable t) {
-                      t.printStackTrace();
+                  } catch (IllegalStateException e) {
                       toast("Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c m\u00e0n " + (slot + 1));
-                      if (session != null) {
-                          VirtualKeyboard vk = session.getVk();
-                          session.shutdownResources();
-                          SlotRegistry.remove(session);
-                          if (vk != null && binding != null) {
-                              binding.overlayView.removeLayer(vk);
-                          }
-                      }
-                      cell.removeAllViews();
-                      cell.showPlaceholder();
+                      return;
                   }
+                  session.initializeApp(path, name);
+                  session.container = cell;
+                  cell.showLoading();
+                  SlotRegistry.setFocusedSlot(slot);
+                  showFocusedSlot();
+                  onSlotFocusChanged();
+                  // everything heavy (config, keyboard, manifest, game classes) runs off the UI thread
+                  new Thread(() -> {
+                      try {
+                          SlotRegistry.bind(session);
+                          MicroLoader loader = new MicroLoader(MicroActivity.this, path);
+                          if (!loader.init()) {
+                              throw new IllegalStateException("no config");
+                          }
+                          loader.applySessionConfiguration();
+                          loader.applyKeyboardConfiguration();
+                          session.microLoader = loader;
+                          runOnUiThread(() -> {
+                              if (SlotRegistry.get(slot) == session && !session.isClosing()) {
+                                  onSlotFocusChanged();
+                              }
+                          });
+                          if (session.isClosing()) {
+                              return;
+                          }
+                          loadMIDlet(loader);
+                          MidletThread.resumeApp();
+                      } catch (Throwable t) {
+                          t.printStackTrace();
+                          runOnUiThread(() -> failLaunch(slot, session, cell));
+                      }
+                  }, "SlotLoader-" + slot).start();
+              }
+
+              private void failLaunch(int slot, SlotSession session, SlotCell cell) {
+                  toast("Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c m\u00e0n " + (slot + 1));
+                  if (SlotRegistry.get(slot) != session) {
+                      return;
+                  }
+                  VirtualKeyboard vk = session.getVk();
+                  session.shutdownResources();
+                  SlotRegistry.remove(session);
+                  if (vk != null && binding != null) {
+                      binding.overlayView.removeLayer(vk);
+                  }
+                  cell.removeAllViews();
+                  cell.showPlaceholder();
               }
 
               private class SetCurrentEvent extends SimpleEvent {
@@ -2941,6 +3096,53 @@ jobs:
           replace_between(MA, "\tprivate class SetCurrentEvent extends SimpleEvent {", "\t@Override\n\tprotected void onDestroy() {",
                           SLOT_METHODS, "private void showSlotGamePicker(")
 
+          # ------------------------------------------- sockets are closed with their window
+          OS = "java/org/microemu/cldc/"
+          jedit(OS + "socket/SocketConnection.java", '''    public SocketConnection(String host, int port) throws IOException {
+                  this.socket = new Socket(host, port);
+              }
+
+              public SocketConnection(Socket socket) {
+                  this.socket = socket;
+              }''', '''    public SocketConnection(String host, int port) throws IOException {
+                  this.socket = new Socket(host, port);
+                  javax.microedition.shell.NetworkSession.trackCurrent(this.socket);
+              }
+
+              public SocketConnection(Socket socket) {
+                  this.socket = socket;
+                  javax.microedition.shell.NetworkSession.trackCurrentQuietly(socket);
+              }''', "NetworkSession.trackCurrent(this.socket)")
+          jedit(OS + "ssl/Connection.java", '''            socket = factory.createSocket(
+                                  org.microemu.cldc.socket.HostOverride.resolveHost(host),
+                                  org.microemu.cldc.socket.HostOverride.resolvePort(port));''', '''            socket = factory.createSocket(
+                                  org.microemu.cldc.socket.HostOverride.resolveHost(host),
+                                  org.microemu.cldc.socket.HostOverride.resolvePort(port));
+                      javax.microedition.shell.NetworkSession.trackCurrent(socket);''', "NetworkSession.trackCurrent(socket)")
+          jedit(OS + "socket/ServerSocketConnection.java", '''    public ServerSocketConnection() throws IOException {
+                  serverSocket = new ServerSocket();
+              }
+
+              public ServerSocketConnection(int port) throws IOException {
+                  serverSocket = new ServerSocket(port);
+              }''', '''    public ServerSocketConnection() throws IOException {
+                  serverSocket = new ServerSocket();
+                  javax.microedition.shell.NetworkSession.trackCurrent(serverSocket);
+              }
+
+              public ServerSocketConnection(int port) throws IOException {
+                  serverSocket = new ServerSocket(port);
+                  javax.microedition.shell.NetworkSession.trackCurrent(serverSocket);
+              }''', "NetworkSession.trackCurrent(serverSocket)")
+          jedit(OS + "datagram/Connection.java", '''            socket = new DatagramSocket();
+                      socket.connect(InetAddress.getByName(host), port);
+                  }
+                  return this;''', '''            socket = new DatagramSocket();
+                      socket.connect(InetAddress.getByName(host), port);
+                  }
+                  javax.microedition.shell.NetworkSession.trackCurrent(socket);
+                  return this;''', "NetworkSession.trackCurrent(socket);\n\t\treturn this;")
+
           print("done")
           PYEOF
       - name: Create signing config
@@ -2965,4 +3167,4 @@ jobs:
         with:
           name: j2me-loader-1.8.2-host-port-apk
           path: app/build/outputs/apk/play/release/*.apk
-              
+
