@@ -1,4 +1,4 @@
-name: Build APK 1.8.2 host/port + chat tap + NST keypad
+name: Build APK 1.8.2 host/port + NST keypad + NST tabs
 
 on:
   workflow_dispatch:
@@ -340,247 +340,6 @@ jobs:
               edit("res/" + rel, anchor, block + anchor, "PREF_SERVER_OPTIONS")
 
           # ===================================================================
-          # Feature 2: keyboard toolbar button also taps a point of the game
-          # (for example the in-game chat button), so the chat box opens together
-          # with the soft keyboard.
-          # ===================================================================
-
-          # ---------------------------------------------------------- holder class
-          keyboard_tap = java('''/*
-           * Point of the game screen that is tapped together with the keyboard button.
-           *
-           * Licensed under the Apache License, Version 2.0 (the "License");
-           * you may not use this file except in compliance with the License.
-           * You may obtain a copy of the License at
-           *
-           *     http://www.apache.org/licenses/LICENSE-2.0
-           */
-
-          package ru.playsoftware.j2meloader.config;
-
-          /**
-           * Set from the profile when the MIDlet starts and read by the toolbar
-           * keyboard button. Coordinates are percents of the game screen size.
-           */
-          public final class KeyboardTap {
-              private static volatile boolean enabled;
-              private static volatile int xPercent;
-              private static volatile int yPercent;
-
-              private KeyboardTap() {
-              }
-
-              public static void set(boolean enabled, int x, int y) {
-                  KeyboardTap.enabled = enabled;
-                  xPercent = x;
-                  yPercent = y;
-              }
-
-              public static boolean isEnabled() {
-                  return enabled && xPercent > 0 && xPercent <= 100 && yPercent > 0 && yPercent <= 100;
-              }
-
-              public static int getX() {
-                  return xPercent;
-              }
-
-              public static int getY() {
-                  return yPercent;
-              }
-          }
-          ''')
-          (SRC / "java/ru/playsoftware/j2meloader/config/KeyboardTap.java").write_text(keyboard_tap, encoding="utf-8")
-          print("written: KeyboardTap.java")
-
-          # ------------------------------------------------------------ profile model
-          edit("java/ru/playsoftware/j2meloader/config/ProfileModel.java",
-               java('''    @SerializedName("ServerPort")
-              public int serverPort;
-          '''),
-               java('''    @SerializedName("ServerPort")
-              public int serverPort;
-
-              /** Tap a point of the game screen together with the keyboard button */
-              @SerializedName("KbTapEnabled")
-              public boolean kbTapEnabled;
-
-              /** Tap position in percents of the game screen width */
-              @SerializedName("KbTapX")
-              public int kbTapX;
-
-              /** Tap position in percents of the game screen height */
-              @SerializedName("KbTapY")
-              public int kbTapY;
-          '''),
-               "KbTapEnabled")
-
-          # ------------------------------------------------------------------ Canvas
-          edit("java/javax/microedition/lcdui/Canvas.java",
-               "public void postKeyPressed(int keyCode) {",
-               java('''/**
-               * Sends a short tap to the game at the given point.
-               *
-               * @param percentX horizontal position in percents of the screen width
-               * @param percentY vertical position in percents of the screen height
-               */
-              public void postTap(int percentX, int percentY) {
-                  final int cX = Math.round(width * percentX / 100f);
-                  final int cY = Math.round(height * percentY / 100f);
-                  Display.postEvent(CanvasEvent.getInstance(this, CanvasEvent.POINTER_PRESSED, 0, cX, cY));
-                  new Handler(Looper.getMainLooper()).postDelayed(() ->
-                          Display.postEvent(CanvasEvent.getInstance(Canvas.this,
-                                  CanvasEvent.POINTER_RELEASED, 0, cX, cY)), 80);
-              }
-
-              public void postKeyPressed(int keyCode) {'''),
-               "public void postTap(")
-
-          # ------------------------------------------------------------- MicroLoader
-          edit("java/javax/microedition/shell/MicroLoader.java",
-               "Canvas.setShowFps(params.showFps);",
-               java('''Canvas.setShowFps(params.showFps);
-                      ru.playsoftware.j2meloader.config.KeyboardTap.set(
-                              params.kbTapEnabled, params.kbTapX, params.kbTapY);'''),
-               "KeyboardTap")
-
-          # ----------------------------------------------------------- MicroActivity
-          edit("java/javax/microedition/shell/MicroActivity.java",
-               "} else if (id == R.id.action_ime_keyboard) {",
-               java('''} else if (id == R.id.action_ime_keyboard) {
-                      if (ru.playsoftware.j2meloader.config.KeyboardTap.isEnabled() && current instanceof Canvas) {
-                          androidx.core.view.WindowInsetsCompat rootInsets = androidx.core.view.ViewCompat.getRootWindowInsets(binding.displayableContainer);
-                          boolean imeShown = rootInsets != null && rootInsets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime());
-                          if (!imeShown) {
-                              ((Canvas) current).postTap(ru.playsoftware.j2meloader.config.KeyboardTap.getX(),
-                                      ru.playsoftware.j2meloader.config.KeyboardTap.getY());
-                          }
-                      }'''),
-               "KeyboardTap")
-
-          # ---------------------------------------------------------- ConfigActivity
-          edit(CA,
-               "binding.serverModeSelector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {",
-               java('''binding.keyboardTapToggle.setOnCheckedChangeListener((b, checked) -> updateKeyboardTapUi());
-                  binding.serverModeSelector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {'''),
-               "keyboardTapToggle.setOnCheckedChangeListener")
-
-          edit(CA,
-               "private void updateServerUi() {",
-               java('''private void updateKeyboardTapUi() {
-                  binding.keyboardTapGroup.setVisibility(binding.keyboardTapToggle.isChecked() ? View.VISIBLE : View.GONE);
-              }
-
-              private void updateServerUi() {'''),
-               "private void updateKeyboardTapUi")
-
-          edit(CA,
-               'binding.serverPort.setText(params.serverPort > 0 ? Integer.toString(params.serverPort) : "");',
-               java('''binding.serverPort.setText(params.serverPort > 0 ? Integer.toString(params.serverPort) : "");
-                  binding.keyboardTapToggle.setChecked(params.kbTapEnabled);
-                  binding.keyboardTapX.setText(params.kbTapX > 0 ? Integer.toString(params.kbTapX) : "");
-                  binding.keyboardTapY.setText(params.kbTapY > 0 ? Integer.toString(params.kbTapY) : "");
-                  updateKeyboardTapUi();'''),
-               "params.kbTapEnabled)")
-
-          edit(CA,
-               "params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;",
-               java('''params.serverPort = (serverPort > 0 && serverPort <= 65535) ? serverPort : 0;
-                      params.kbTapEnabled = binding.keyboardTapToggle.isChecked();
-                      params.kbTapX = Math.max(0, Math.min(100, parseInt(binding.keyboardTapX.getText().toString())));
-                      params.kbTapY = Math.max(0, Math.min(100, parseInt(binding.keyboardTapY.getText().toString())));'''),
-               "params.kbTapEnabled = ")
-
-          # ------------------------------------------------------------------ layout
-          edit("res/layout/activity_config.xml",
-               "        <!-- Game server -->",
-               '''        <!-- Keyboard button tap -->
-                  <LinearLayout
-                      android:id="@+id/keyboard_tap_root"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_margin="5dp"
-                      android:background="?attr/bg_config_card"
-                      android:orientation="vertical"
-                      android:padding="5dp">
-
-                      <TextView
-                          style="@style/ConfigTitleTextStyle"
-                          android:layout_width="match_parent"
-                          android:text="@string/PREF_KBTAP_OPTIONS" />
-
-                      <TextView
-                          android:layout_width="match_parent"
-                          android:layout_height="wrap_content"
-                          android:paddingStart="5dp"
-                          android:paddingEnd="5dp"
-                          android:text="@string/PREF_KBTAP_HINT" />
-
-                      <com.google.android.material.switchmaterial.SwitchMaterial
-                          android:id="@+id/keyboard_tap_toggle"
-                          style="@style/SwitchStyle"
-                          android:layout_width="match_parent"
-                          android:layout_height="@dimen/height_config_row"
-                          android:checked="false"
-                          android:text="@string/PREF_KBTAP_TOGGLE" />
-
-                      <LinearLayout
-                          android:id="@+id/keyboard_tap_group"
-                          android:layout_width="match_parent"
-                          android:layout_height="wrap_content"
-                          android:orientation="horizontal"
-                          android:visibility="gone">
-
-                          <EditText
-                              android:id="@+id/keyboard_tap_x"
-                              style="@style/EditTextStyle"
-                              android:layout_width="0dp"
-                              android:layout_height="wrap_content"
-                              android:layout_weight="1"
-                              android:gravity="center"
-                              android:hint="@string/PREF_KBTAP_X"
-                              android:importantForAutofill="no"
-                              android:inputType="number"
-                              android:maxLength="3"
-                              android:maxLines="1" />
-
-                          <EditText
-                              android:id="@+id/keyboard_tap_y"
-                              style="@style/EditTextStyle"
-                              android:layout_width="0dp"
-                              android:layout_height="wrap_content"
-                              android:layout_weight="1"
-                              android:gravity="center"
-                              android:hint="@string/PREF_KBTAP_Y"
-                              android:importantForAutofill="no"
-                              android:inputType="number"
-                              android:maxLength="3"
-                              android:maxLines="1" />
-                      </LinearLayout>
-                  </LinearLayout>
-
-                  <!-- Game server -->''',
-               "keyboard_tap_root")
-
-          # ----------------------------------------------------------------- strings
-          KBTAP_STRINGS = {
-              "values/strings.xml": '''    <string name="PREF_KBTAP_OPTIONS">Keyboard button + chat</string>
-              <string name="PREF_KBTAP_HINT">When you press the keyboard button on the toolbar, also tap a point of the game screen (for example the chat button). Enter the point as percents of the screen width (X) and height (Y).</string>
-              <string name="PREF_KBTAP_TOGGLE">Tap the game with the keyboard button</string>
-              <string name="PREF_KBTAP_X">X (%)</string>
-              <string name="PREF_KBTAP_Y">Y (%)</string>
-          ''',
-              "values-vi/strings.xml": '''    <string name="PREF_KBTAP_OPTIONS">Nút bàn phím kèm mở chat</string>
-              <string name="PREF_KBTAP_HINT">Khi bấm nút bàn phím trên thanh công cụ, app đồng thời chạm vào một điểm trên màn hình game (ví dụ nút chat). Nhập điểm đó theo % chiều rộng (X) và % chiều cao (Y) của màn hình.</string>
-              <string name="PREF_KBTAP_TOGGLE">Bấm bàn phím kèm chạm vào game</string>
-              <string name="PREF_KBTAP_X">X (%)</string>
-              <string name="PREF_KBTAP_Y">Y (%)</string>
-          ''',
-          }
-          for rel, block in KBTAP_STRINGS.items():
-              anchor = '    <string name="PREF_SERVER_OPTIONS">'
-              edit("res/" + rel, anchor, block + anchor, "PREF_KBTAP_OPTIONS")
-
-          # ===================================================================
           # Feature 3: "NST" virtual keyboard: F1/F2/HP/MP/Tab/Size/OK layout
           # ===================================================================
           VK = "java/javax/microedition/lcdui/keyboard/VirtualKeyboard.java"
@@ -702,6 +461,16 @@ jobs:
                   }
           '''),
                "fitRowsToBand(keySize")
+
+          edit(VK,
+               java('''    private void resetLayout(int variant) {
+                  switch (variant) {'''),
+               java('''    private void resetLayout(int variant) {
+                  // Tab and Size are only shown in the NST layout
+                  setSnap(KEY_TAB, SCREEN, RectSnap.INT_SOUTHWEST, false);
+                  setSnap(KEY_SIZE, KEY_TAB, RectSnap.EXT_EAST, false);
+                  switch (variant) {'''),
+               "Tab and Size are only shown")
 
           edit(VK,
                "private float getKeySize(float screenWidth, float screenHeight) {",
@@ -865,6 +634,2313 @@ jobs:
               private class MenuKey extends VirtualKey {'''),
                "private class TabKey")
 
+          # ===================================================================
+          # Size key that stays visible in the numeric layout
+          # ===================================================================
+          edit(VK,
+               java('''                setSnap(KEY_STAR, SCREEN, RectSnap.INT_SOUTHWEST, true);
+                          setSnap(KEY_NUM0, KEY_STAR, RectSnap.EXT_EAST, true);
+                          setSnap(KEY_POUND, KEY_NUM0, RectSnap.EXT_EAST, true);'''),
+               java('''                setSnap(KEY_STAR, SCREEN, RectSnap.INT_SOUTHWEST, true);
+                          setSnap(KEY_NUM0, KEY_STAR, RectSnap.EXT_EAST, false);
+                          setSnap(KEY_SIZE, KEY_STAR, RectSnap.EXT_EAST, true);
+                          setSnap(KEY_POUND, KEY_NUM0, RectSnap.EXT_EAST, true);'''),
+               "setSnap(KEY_SIZE, KEY_STAR")
+
+
+          # ---- sources of the new classes
+          NEW = {}
+          NEW['HostOverride.java'] = r'''/*
+           * Custom host/port override for socket connections.
+           *
+           * Licensed under the Apache License, Version 2.0 (the "License");
+           * you may not use this file except in compliance with the License.
+           * You may obtain a copy of the License at
+           *
+           *     http://www.apache.org/licenses/LICENSE-2.0
+           */
+
+          package org.microemu.cldc.socket;
+
+          import javax.microedition.shell.SlotRegistry;
+          import javax.microedition.shell.SlotSession;
+
+          /**
+           * Holds the address that replaces every outgoing client socket of the game.
+           * Set from the profile when the MIDlet starts; every game window has its own.
+           */
+          public final class HostOverride {
+              private static volatile String host;
+              private static volatile int port;
+
+              private HostOverride() {
+              }
+
+              /**
+               * @param host custom host or IP; null/empty disables the override
+               * @param port custom port; a value outside 1..65535 keeps the game's own port
+               */
+              public static void set(String host, int port) {
+                  String h = host == null ? null : host.trim();
+                  if (h != null && h.isEmpty()) {
+                      h = null;
+                  }
+                  SlotSession s = SlotRegistry.current();
+                  if (s != null) {
+                      s.overrideHost = h;
+                      s.overridePort = port;
+                      s.overrideSet = true;
+                  } else {
+                      HostOverride.host = h;
+                      HostOverride.port = port;
+                  }
+              }
+
+              public static void clear() {
+                  set(null, 0);
+              }
+
+              private static String currentHost() {
+                  SlotSession s = SlotRegistry.current();
+                  return (s != null && s.overrideSet) ? s.overrideHost : host;
+              }
+
+              private static int currentPort() {
+                  SlotSession s = SlotRegistry.current();
+                  return (s != null && s.overrideSet) ? s.overridePort : port;
+              }
+
+              public static boolean isActive() {
+                  return currentHost() != null;
+              }
+
+              public static String resolveHost(String original) {
+                  String h = currentHost();
+                  return h != null ? h : original;
+              }
+
+              public static int resolvePort(int original) {
+                  int p = currentPort();
+                  return (currentHost() != null && p > 0 && p <= 65535) ? p : original;
+              }
+          }
+          '''
+          NEW['MidletThread.java'] = r'''/*
+           *  Copyright 2020 Yury Kharchenko
+           *  Copyright 2022-2023 Arman Jussupgaliyev
+           *
+           *  Licensed under the Apache License, Version 2.0 (the "License");
+           *  you may not use this file except in compliance with the License.
+           *  You may obtain a copy of the License at
+           *
+           *      http://www.apache.org/licenses/LICENSE-2.0
+           *
+           *  Unless required by applicable law or agreed to in writing, software
+           *  distributed under the License is distributed on an "AS IS" BASIS,
+           *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+           *  See the License for the specific language governing permissions and
+           *  limitations under the License.
+           */
+
+          package javax.microedition.shell;
+
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.HandlerThread;
+          import android.os.Message;
+          import android.os.Process;
+          import android.util.Log;
+
+          import javax.microedition.lcdui.Canvas;
+          import javax.microedition.lcdui.Displayable;
+          import javax.microedition.lcdui.keyboard.VirtualKeyboard;
+          import javax.microedition.midlet.MIDlet;
+          import javax.microedition.midlet.MIDletStateChangeException;
+          import javax.microedition.util.ContextHolder;
+
+          import androidx.annotation.NonNull;
+
+          import ru.playsoftware.j2meloader.config.Config;
+
+          /**
+           * Main thread of one MIDlet. Every game window (slot) has its own instance.
+           */
+          public class MidletThread extends HandlerThread implements Handler.Callback {
+              private static final String TAG = MidletThread.class.getName();
+              private static final UncaughtExceptionHandler uncaughtExceptionHandler = (t, e) ->
+                      Log.e(TAG, "Error in thread: \"" + t + "\" after destroy app called", e);
+
+              private static final int INIT = 0;
+              private static final int START = 1;
+              private static final int PAUSE = 2;
+              private static final int DESTROY = 3;
+              private static final int UNINITIALIZED = 0;
+              private static final int STARTED = 1;
+              private static final int PAUSED = 2;
+              private static final int DESTROYED = 3;
+              public static String[] startAfterDestroy;
+              private static volatile boolean destroyingAll;
+              private final SlotSession session;
+              private final MicroLoader microLoader;
+              private final String mainClass;
+              private MIDlet midlet;
+              private final Handler handler;
+              private int state;
+              private volatile boolean callingDestroyApp;
+              private boolean cleanupDone;
+
+              private MidletThread(SlotSession session, MicroLoader microLoader, String mainClass) {
+                  super("MidletMain-" + session.slot);
+                  this.session = session;
+                  this.microLoader = microLoader;
+                  this.mainClass = mainClass;
+                  start();
+                  handler = new Handler(getLooper(), this);
+                  handler.obtainMessage(INIT).sendToTarget();
+              }
+
+              static void create(MicroLoader microLoader, String mainClass) {
+                  SlotSession session = SlotRegistry.current();
+                  if (session == null) {
+                      throw new IllegalStateException("No slot is bound to this thread");
+                  }
+                  session.midletThread = new MidletThread(session, microLoader, mainClass);
+              }
+
+              private static MidletThread self() {
+                  SlotSession session = SlotRegistry.current();
+                  return session != null ? session.midletThread : null;
+              }
+
+              public static void notifyDestroyed() {
+                  MidletThread self = self();
+                  if (self != null) {
+                      self.state = DESTROYED;
+                      if (!self.callingDestroyApp) {
+                          self.finishDestroyed();
+                      }
+                      return;
+                  }
+                  exitApplication();
+              }
+
+              public static void notifyPaused() {
+                  MidletThread self = self();
+                  if (self != null) {
+                      self.state = PAUSED;
+                  }
+              }
+
+              static void pauseApp() {
+                  for (SlotSession s : SlotRegistry.all()) {
+                      MidletThread t = s.midletThread;
+                      if (t != null) {
+                          t.handler.obtainMessage(PAUSE).sendToTarget();
+                      }
+                  }
+              }
+
+              public static void resumeApp() {
+                  MicroActivity activity = ContextHolder.getActivity();
+                  if (activity == null || !activity.isVisible()) {
+                      return;
+                  }
+                  for (SlotSession s : SlotRegistry.all()) {
+                      MidletThread t = s.midletThread;
+                      if (t != null) {
+                          t.handler.obtainMessage(START).sendToTarget();
+                      }
+                  }
+              }
+
+              static void destroyApp() {
+                  destroyingAll = true;
+                  Thread.setDefaultUncaughtExceptionHandler(uncaughtExceptionHandler);
+                  new Thread(() -> {
+                      try {
+                          Thread.sleep(1000);
+                      } catch (InterruptedException e) {
+                          e.printStackTrace();
+                      }
+                      Process.killProcess(Process.myPid());
+                  }, "ForceDestroyTimer").start();
+                  for (SlotSession s : SlotRegistry.all()) {
+                      postEndKey(s);
+                      MidletThread t = s.midletThread;
+                      if (t != null) {
+                          t.handler.obtainMessage(DESTROY).sendToTarget();
+                      }
+                  }
+              }
+
+              /** Closes only the game of this window. */
+              static void destroySlot(SlotSession session) {
+                  postEndKey(session);
+                  MidletThread t = session.midletThread;
+                  if (t != null) {
+                      t.handler.obtainMessage(DESTROY).sendToTarget();
+                  }
+              }
+
+              private static void postEndKey(SlotSession session) {
+                  Displayable current = session.current;
+                  if (current instanceof Canvas) {
+                      Canvas canvas = (Canvas) current;
+                      canvas.postKeyPressed(Canvas.KEY_END);
+                      canvas.postKeyReleased(Canvas.KEY_END);
+                  }
+              }
+
+              private static void exitApplication() {
+                  Thread.setDefaultUncaughtExceptionHandler(uncaughtExceptionHandler);
+                  MicroActivity activity = ContextHolder.getActivity();
+                  if (activity != null) {
+                      activity.finish();
+                  }
+                  if (startAfterDestroy != null) {
+                      Config.startApp(ContextHolder.getActivity(), startAfterDestroy[0], startAfterDestroy[1], false, startAfterDestroy[2]);
+                  }
+                  Process.killProcess(Process.myPid());
+              }
+
+              private void finishDestroyed() {
+                  synchronized (this) {
+                      if (cleanupDone) {
+                          return;
+                      }
+                      cleanupDone = true;
+                  }
+                  final int slot = session.slot;
+                  final VirtualKeyboard vk = session.getVk();
+                  session.shutdownResources();
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+                      quitSafely();
+                  } else {
+                      quit();
+                  }
+                  if (!SlotRegistry.remove(session)) {
+                      return;
+                  }
+                  final MicroActivity activity = ContextHolder.getActivity();
+                  if (activity != null && !destroyingAll && (SlotRegistry.isMultiSlot() || SlotRegistry.count() > 0)) {
+                      activity.runOnUiThread(() -> activity.onSlotClosed(slot, vk));
+                      return;
+                  }
+                  if (destroyingAll && SlotRegistry.count() > 0) {
+                      return;
+                  }
+                  exitApplication();
+              }
+
+              @Override
+              public boolean handleMessage(@NonNull Message msg) {
+                  SlotRegistry.bind(session);
+                  switch (msg.what) {
+                      case INIT:
+                          if (state != UNINITIALIZED) {
+                              break;
+                          }
+                          try {
+                              midlet = microLoader.loadMIDlet(this.mainClass);
+                              state = PAUSED;
+                          } catch (Throwable t) {
+                              if (session.isClosing()) {
+                                  Log.w(TAG, "Init midlet failed after close", t);
+                                  break;
+                              }
+                              throw new RuntimeException("Init midlet failed", t);
+                          }
+                          break;
+                      case START:
+                          if (state != PAUSED) {
+                              break;
+                          }
+                          try {
+                              state = STARTED;
+                              midlet.startApp();
+                          } catch (MIDletStateChangeException e) {
+                              state = PAUSED;
+                              Log.w(TAG, "Midlet doesn't want to start!", e);
+                          } catch (Throwable t) {
+                              state = DESTROYED;
+                              if (session.isClosing()) {
+                                  Log.w(TAG, "Failed startApp after close", t);
+                                  break;
+                              }
+                              throw new RuntimeException("Failed startApp", t);
+                          }
+                          break;
+                      case PAUSE:
+                          if (state != STARTED) {
+                              break;
+                          }
+                          try {
+                              midlet.pauseApp();
+                              state = PAUSED;
+                          } catch (Throwable t) {
+                              state = DESTROYED;
+                              try {
+                                  midlet.destroyApp(true);
+                              } catch (MIDletStateChangeException ignored) {}
+                              throw new RuntimeException("Filed pauseApp", t);
+                          }
+                          break;
+                      case DESTROY:
+                          if (state == DESTROYED) {
+                              finishDestroyed();
+                              break;
+                          }
+                          state = DESTROYED;
+                          callingDestroyApp = true;
+                          try {
+                              midlet.destroyApp(true);
+                          } catch (MIDletStateChangeException e) {
+                              Log.w(TAG, "Midlet didn't want to die!", e);
+                          } catch (Throwable t) {
+                              Log.e(TAG, "Filed destroyApp:", t);
+                          }
+                          callingDestroyApp = false;
+                          finishDestroyed();
+                          break;
+                  }
+                  return true;
+              }
+          }
+          '''
+          NEW['SlotCell.java'] = r'''package javax.microedition.shell;
+
+          import android.content.Context;
+          import android.graphics.Color;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.ViewGroup;
+          import android.widget.FrameLayout;
+          import android.widget.TextView;
+
+          /**
+           * Container of one game window. An empty window shows a "+" placeholder.
+           */
+          public class SlotCell extends FrameLayout {
+              public interface OnEmptyTap {
+                  void onEmptyCell(int slot);
+              }
+
+              final int slot;
+              private OnEmptyTap onEmptyTap;
+              private TextView placeholder;
+
+              public SlotCell(Context context, int slot) {
+                  super(context);
+                  this.slot = slot;
+              }
+
+              public void setOnEmptyTap(OnEmptyTap listener) {
+                  this.onEmptyTap = listener;
+              }
+
+              public void showPlaceholder() {
+                  removeAllViews();
+                  placeholder = new TextView(getContext());
+                  placeholder.setText("+\nCh\u1ea1m \u0111\u1ec3 m\u1edf game");
+                  placeholder.setTextColor(Color.WHITE);
+                  placeholder.setTextSize(20);
+                  placeholder.setGravity(Gravity.CENTER);
+                  placeholder.setBackgroundColor(0xFFBDBDBD);
+                  addView(placeholder, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+              }
+
+              public void clearPlaceholder() {
+                  if (placeholder != null) {
+                      removeView(placeholder);
+                      placeholder = null;
+                  }
+              }
+
+              public boolean isEmpty() {
+                  return placeholder != null && placeholder.getParent() == this;
+              }
+
+              @Override
+              public boolean dispatchTouchEvent(MotionEvent ev) {
+                  if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                      if (isEmpty()) {
+                          if (onEmptyTap != null) {
+                              onEmptyTap.onEmptyCell(slot);
+                          }
+                          return true;
+                      }
+                      SlotSession session = SlotRegistry.get(slot);
+                      if (session != null) {
+                          SlotRegistry.bind(session);
+                      }
+                  }
+                  return super.dispatchTouchEvent(ev);
+              }
+          }
+          '''
+          NEW['SlotRegistry.java'] = r'''package javax.microedition.shell;
+
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.List;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          /**
+           * Registry of the game windows ("slots") that run inside this process.
+           */
+          public final class SlotRegistry {
+              private static final InheritableThreadLocal<SlotSession> CURRENT = new InheritableThreadLocal<>();
+              private static final ConcurrentHashMap<Integer, SlotSession> SESSIONS = new ConcurrentHashMap<>();
+              private static volatile int focusedSlot;
+              private static volatile boolean multiSlot;
+              private static volatile SlotSession sole;
+
+              private SlotRegistry() {
+              }
+
+              public static List<SlotSession> all() {
+                  ArrayList<SlotSession> list = new ArrayList<>(SESSIONS.values());
+                  Collections.sort(list, new Comparator<SlotSession>() {
+                      @Override
+                      public int compare(SlotSession a, SlotSession b) {
+                          return a.slot - b.slot;
+                      }
+                  });
+                  return list;
+              }
+
+              /** Binds the session to the calling thread (and to the threads it creates later). */
+              public static void bind(SlotSession session) {
+                  CURRENT.set(session);
+              }
+
+              public static SlotSession bound() {
+                  return CURRENT.get();
+              }
+
+              public static void unbind() {
+                  CURRENT.remove();
+              }
+
+              public static int count() {
+                  return SESSIONS.size();
+              }
+
+              public static synchronized SlotSession create(int slot) {
+                  SlotSession session = new SlotSession(slot);
+                  if (SESSIONS.putIfAbsent(slot, session) != null) {
+                      throw new IllegalStateException("Slot " + slot + " \u0111ang \u0111\u01b0\u1ee3c d\u00f9ng");
+                  }
+                  updateSole();
+                  return session;
+              }
+
+              /** Session of the calling thread, or the only session if the thread is not bound. */
+              public static SlotSession current() {
+                  SlotSession s = CURRENT.get();
+                  return s != null ? s : sole;
+              }
+
+              public static SlotSession focused() {
+                  return SESSIONS.get(focusedSlot);
+              }
+
+              public static SlotSession get(int slot) {
+                  return SESSIONS.get(slot);
+              }
+
+              public static int getFocusedSlot() {
+                  return focusedSlot;
+              }
+
+              public static void setFocusedSlot(int slot) {
+                  focusedSlot = slot;
+              }
+
+              public static boolean isMultiSlot() {
+                  return multiSlot;
+              }
+
+              public static void setMultiSlot(boolean value) {
+                  multiSlot = value;
+              }
+
+              public static synchronized boolean remove(SlotSession session) {
+                  boolean removed = SESSIONS.remove(session.slot, session);
+                  updateSole();
+                  return removed;
+              }
+
+              /** Suffix of the per-window folders: window 1 keeps the original names. */
+              public static String dirSuffix() {
+                  SlotSession s = current();
+                  return s != null && s.slot > 0 ? "_slot" + s.slot : "";
+              }
+
+              private static void updateSole() {
+                  sole = SESSIONS.size() == 1 ? SESSIONS.values().iterator().next() : null;
+              }
+          }
+          '''
+          NEW['SlotSession.java'] = r'''package javax.microedition.shell;
+
+          import android.widget.FrameLayout;
+
+          import java.util.HashMap;
+          import java.util.LinkedHashSet;
+          import java.util.Map;
+          import java.util.concurrent.atomic.AtomicBoolean;
+
+          import javax.microedition.lcdui.Display;
+          import javax.microedition.lcdui.Displayable;
+          import javax.microedition.lcdui.event.EventQueue;
+          import javax.microedition.lcdui.keyboard.VirtualKeyboard;
+          import javax.microedition.rms.impl.AndroidRecordStoreManager;
+          import javax.microedition.shell.custom.Timer;
+
+          /**
+           * Everything that belongs to one running game window.
+           */
+          public final class SlotSession {
+              public final int slot;
+              /** Server address override of this window (see HostOverride). */
+              public volatile String overrideHost;
+              public volatile int overridePort;
+              public volatile boolean overrideSet;
+              String appId;
+              String appName;
+              String appPath;
+              AppClassLoader classLoader;
+              final AtomicBoolean closing = new AtomicBoolean();
+              FrameLayout container;
+              Displayable current;
+              String dataDir;
+              private Display display;
+              private EventQueue eventQueue;
+              MicroLoader microLoader;
+              MidletThread midletThread;
+              private Map<String, String> properties;
+              private AndroidRecordStoreManager rms;
+              private final HashMap<String, String> systemProperties = new HashMap<>();
+              private final LinkedHashSet<Timer> timers = new LinkedHashSet<>();
+              private VirtualKeyboard vk;
+
+              SlotSession(int slot) {
+                  this.slot = slot;
+              }
+
+              public synchronized EventQueue eventQueue() {
+                  if (eventQueue == null) {
+                      eventQueue = new EventQueue();
+                      eventQueue.setSession(this);
+                      eventQueue.startProcessing();
+                  }
+                  return eventQueue;
+              }
+
+              public synchronized AndroidRecordStoreManager rms() {
+                  if (rms == null) {
+                      rms = new AndroidRecordStoreManager();
+                  }
+                  return rms;
+              }
+
+              void initializeApp(String path, String name) {
+                  appPath = path;
+                  appName = name;
+                  String id;
+                  try {
+                      id = new java.io.File(path).getCanonicalPath();
+                  } catch (Exception e) {
+                      id = new java.io.File(path).getAbsolutePath();
+                  }
+                  appId = id;
+              }
+
+              public Display getDisplay() {
+                  return display;
+              }
+
+              public void setDisplay(Display display) {
+                  this.display = display;
+              }
+
+              public VirtualKeyboard getVk() {
+                  return vk;
+              }
+
+              public void setVk(VirtualKeyboard vk) {
+                  this.vk = vk;
+              }
+
+              public Map<String, String> getProperties() {
+                  return properties;
+              }
+
+              public void setProperties(Map<String, String> properties) {
+                  this.properties = properties;
+              }
+
+              public FrameLayout getContainer() {
+                  return container;
+              }
+
+              public String getDataDir() {
+                  return dataDir;
+              }
+
+              public String getAppPath() {
+                  return appPath;
+              }
+
+              public String getAppName() {
+                  return appName;
+              }
+
+              public Displayable getCurrent() {
+                  return current;
+              }
+
+              public String getSystemProperty(String key) {
+                  synchronized (systemProperties) {
+                      return systemProperties.get(key);
+                  }
+              }
+
+              public void setSystemProperty(String key, String value) {
+                  synchronized (systemProperties) {
+                      systemProperties.put(key, value);
+                  }
+              }
+
+              public boolean isClosing() {
+                  return closing.get();
+              }
+
+              public void registerTimer(Timer timer) {
+                  synchronized (timers) {
+                      if (closing.get()) {
+                          timer.cancel();
+                      } else {
+                          timers.add(timer);
+                      }
+                  }
+              }
+
+              public void unregisterTimer(Timer timer) {
+                  synchronized (timers) {
+                      timers.remove(timer);
+                  }
+              }
+
+              /** Stops everything this window owns (timers, virtual keyboard thread, event loop). */
+              void shutdownResources() {
+                  if (!closing.compareAndSet(false, true)) {
+                      return;
+                  }
+                  Timer[] list;
+                  synchronized (timers) {
+                      list = timers.toArray(new Timer[0]);
+                      timers.clear();
+                  }
+                  for (Timer t : list) {
+                      try {
+                          t.cancel();
+                      } catch (Throwable ignored) {
+                      }
+                  }
+                  VirtualKeyboard keyboard = vk;
+                  if (keyboard != null) {
+                      try {
+                          keyboard.shutdown();
+                      } catch (Throwable ignored) {
+                      }
+                      vk = null;
+                  }
+                  EventQueue queue = eventQueue;
+                  if (queue != null) {
+                      queue.stopProcessing();
+                      queue.clear();
+                  }
+              }
+          }
+          '''
+          NEW['SlotTabBar.java'] = r'''package javax.microedition.shell;
+
+          import android.content.Context;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.HorizontalScrollView;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          import java.util.Arrays;
+
+          /**
+           * Bar with one tab per game window and the "-", "+" and game picker buttons.
+           */
+          public class SlotTabBar extends LinearLayout {
+              public interface Listener {
+                  void onAddOne();
+
+                  void onCloseCurrent();
+
+                  void onPickGame();
+
+                  void onTabSelected(int position);
+              }
+
+              private static final int BAR_HEIGHT_DP = 44;
+              private static final int TAB_WIDTH_DP = 42;
+              private static final int BG = 0xFF1C2534;
+              private static final int TAB_ON = 0xFF1E69D2;
+              private static final int TEXT_ON = 0xFFFFFFFF;
+              private static final int TEXT_OFF = 0xFFBEC6D2;
+
+              private final HorizontalScrollView scroller;
+              private final LinearLayout tabs;
+              private final float density;
+              private Listener listener;
+              private int[] labels = new int[0];
+
+              public SlotTabBar(Context context) {
+                  super(context);
+                  density = context.getResources().getDisplayMetrics().density;
+                  setOrientation(HORIZONTAL);
+                  setGravity(Gravity.CENTER_VERTICAL);
+                  setBackgroundColor(BG);
+
+                  scroller = new HorizontalScrollView(context);
+                  scroller.setHorizontalScrollBarEnabled(false);
+                  tabs = new LinearLayout(context);
+                  tabs.setOrientation(HORIZONTAL);
+                  scroller.addView(tabs, new ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  addView(scroller, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+                  addButton("\u2212", new OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          if (listener != null) listener.onCloseCurrent();
+                      }
+                  });
+                  addButton("+", new OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          if (listener != null) listener.onAddOne();
+                      }
+                  });
+                  addButton("\uD83C\uDFAE", new OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          if (listener != null) listener.onPickGame();
+                      }
+                  });
+              }
+
+              public static int heightPx(Context context) {
+                  return (int) (BAR_HEIGHT_DP * context.getResources().getDisplayMetrics().density + 0.5f);
+              }
+
+              public void setListener(Listener listener) {
+                  this.listener = listener;
+              }
+
+              private int dp(int v) {
+                  return (int) (v * density + 0.5f);
+              }
+
+              private void addButton(String text, OnClickListener click) {
+                  TextView t = new TextView(getContext());
+                  t.setText(text);
+                  t.setTextSize(18);
+                  t.setTextColor(TEXT_ON);
+                  t.setGravity(Gravity.CENTER);
+                  t.setSingleLine(true);
+                  t.setClickable(true);
+                  t.setOnClickListener(click);
+                  addView(t, new LayoutParams(dp(44), ViewGroup.LayoutParams.MATCH_PARENT));
+              }
+
+              /**
+               * @param labels     label of every tab (slot number + 1)
+               * @param focusedPos position of the selected tab
+               */
+              public void refresh(int[] labels, int focusedPos) {
+                  if (!Arrays.equals(this.labels, labels)) {
+                      this.labels = labels.clone();
+                      tabs.removeAllViews();
+                      for (int i = 0; i < labels.length; i++) {
+                          final int pos = i;
+                          TextView t = new TextView(getContext());
+                          t.setText(String.valueOf(labels[i]));
+                          t.setTextSize(16);
+                          t.setGravity(Gravity.CENTER);
+                          t.setClickable(true);
+                          t.setOnClickListener(new OnClickListener() {
+                              @Override
+                              public void onClick(View v) {
+                                  if (listener != null) listener.onTabSelected(pos);
+                              }
+                          });
+                          tabs.addView(t, new LayoutParams(dp(TAB_WIDTH_DP), ViewGroup.LayoutParams.MATCH_PARENT));
+                      }
+                  }
+                  for (int i = 0; i < tabs.getChildCount(); i++) {
+                      TextView t = (TextView) tabs.getChildAt(i);
+                      if (i == focusedPos) {
+                          t.setBackgroundColor(TAB_ON);
+                          t.setTextColor(TEXT_ON);
+                      } else {
+                          t.setBackgroundColor(0);
+                          t.setTextColor(TEXT_OFF);
+                      }
+                  }
+                  final int tabW = dp(TAB_WIDTH_DP);
+                  final int target = Math.max(0, focusedPos * tabW - scroller.getWidth() / 2 + tabW / 2);
+                  scroller.post(new Runnable() {
+                      @Override
+                      public void run() {
+                          scroller.smoothScrollTo(target, 0);
+                      }
+                  });
+              }
+          }
+          '''
+
+          # ===================================================================
+          # Feature 4: several games in one app (like the NST build).
+          # Every game window is a "slot" (own event queue, display, virtual
+          # keyboard, RMS, class loader and MIDlet thread) inside this process,
+          # and a tab bar at the top switches between the slots.
+          # ===================================================================
+          SH = "java/javax/microedition/shell/"
+          LC = "java/javax/microedition/lcdui/"
+
+
+          def edit_all(path, old, new, marker):
+              p = SRC / path
+              text = p.read_text(encoding="utf-8")
+              if marker in text:
+                  print("already applied:", path)
+                  return
+              if text.count(old) < 1:
+                  print("nothing to replace (already applied?):", path)
+                  return
+              p.write_text(text.replace(old, new), encoding="utf-8")
+              print("patched (all):", path)
+
+
+          def jedit(path, old, new, marker):
+              edit(path, java(old), java(new), marker)
+
+
+          def jedit_all(path, old, new, marker):
+              edit_all(path, java(old), java(new), marker)
+
+
+          def write_new(rel, text, marker):
+              p = SRC / rel
+              if p.exists() and marker in p.read_text(encoding="utf-8"):
+                  print("already written:", rel)
+                  return
+              p.write_text(text, encoding="utf-8")
+              print("written:", rel)
+
+
+          for _name in ("SlotRegistry", "SlotSession", "SlotCell", "SlotTabBar"):
+              write_new(SH + _name + ".java", java(NEW[_name + ".java"]), "class " + _name)
+          (SRC / "java/org/microemu/cldc/socket/HostOverride.java").write_text(java(NEW["HostOverride.java"]), encoding="utf-8")
+          print("written: HostOverride.java (per window)")
+          write_new(SH + "MidletThread.java", java(NEW["MidletThread.java"]), "static void destroySlot")
+
+          # ------------------------------------------------------------ Displayable
+          D = LC + "Displayable.java"
+          jedit(D, "import javax.microedition.lcdui.event.CommandActionEvent;",
+               "import javax.microedition.lcdui.event.CommandActionEvent;\nimport javax.microedition.lcdui.event.Event;",
+               "lcdui.event.Event;")
+          jedit(D, java('''    public void fireCommandAction(Command c) {
+                  if (listener != null) {
+                      Display.postEvent(CommandActionEvent.getInstance(listener, c, this));
+                  }
+              }'''),
+               java('''    public void fireCommandAction(Command c) {
+                  if (listener != null) {
+                      postEvent(CommandActionEvent.getInstance(listener, c, this));
+                  }
+              }
+
+              private Display ownerDisplay;
+
+              public Display getOwnerDisplay() {
+                  return ownerDisplay;
+              }
+
+              void setOwnerDisplay(Display display) {
+                  this.ownerDisplay = display;
+              }
+
+              /** Posts the event to the queue of the game window this displayable belongs to. */
+              public final void postEvent(Event event) {
+                  Display d = ownerDisplay;
+                  if (d != null) {
+                      d.postEventOnQueue(event);
+                  } else {
+                      Display.postEvent(event);
+                  }
+              }'''), "ownerDisplay;")
+          jedit(D, "Display.postEvent(CommandActionEvent.getInstance(listener, cmd, this));",
+               "postEvent(CommandActionEvent.getInstance(listener, cmd, this));", "\t\t\t\tpostEvent(CommandActionEvent.getInstance(listener, cmd, this));")
+
+          # ------------------------------------------------------------------- Item
+          I = LC + "Item.java"
+          jedit(I, "import javax.microedition.lcdui.event.CommandActionEvent;",
+               "import javax.microedition.lcdui.event.CommandActionEvent;\nimport javax.microedition.lcdui.event.Event;",
+               "lcdui.event.Event;")
+          jedit(I, "Display.postEvent(CommandActionEvent.getInstance(listener, cmd, this));",
+               "postCommandEvent(CommandActionEvent.getInstance(listener, cmd, this));", "postCommandEvent(CommandActionEvent.getInstance(listener, cmd")
+          jedit(I, java('''    public void fireDefaultCommandAction() {
+                  if (defaultCommand != null) {
+                      Display.postEvent(CommandActionEvent.getInstance(listener, defaultCommand, this));
+                  }
+              }'''),
+               java('''    private void postCommandEvent(Event event) {
+                  Form form = owner;
+                  Display d = form != null ? form.getOwnerDisplay() : null;
+                  if (d != null) {
+                      d.postEventOnQueue(event);
+                  } else {
+                      Display.postEvent(event);
+                  }
+              }
+
+              public void fireDefaultCommandAction() {
+                  if (defaultCommand != null) {
+                      postCommandEvent(CommandActionEvent.getInstance(listener, defaultCommand, this));
+                  }
+              }'''), "postCommandEvent(CommandActionEvent.getInstance(listener, defaultCommand")
+
+          # ------------------------------------------------------------------ Alert
+          jedit(LC + "Alert.java",
+               "        Display.getDisplay(null).setCurrent(nextDisplayable);",
+               java('''        Display owner = nextDisplayable != null ? nextDisplayable.getOwnerDisplay() : null;
+                  if (owner == null) {
+                      owner = Display.getDisplay(null);
+                  }
+                  owner.setCurrent(nextDisplayable);'''),
+               "Display owner = nextDisplayable")
+
+          # ---------------------------------------------------------------- Display
+          DI = LC + "Display.java"
+          jedit(DI, "import javax.microedition.midlet.MIDlet;",
+               "import javax.microedition.midlet.MIDlet;\nimport javax.microedition.shell.SlotRegistry;\nimport javax.microedition.shell.SlotSession;",
+               "shell.SlotSession;")
+          jedit(DI, java('''    public static Display getDisplay(MIDlet midlet) {
+                  if (instance == null && midlet != null) {
+                      String nokiaUiEnhancement = midlet.getAppProperty(Descriptor.NOKIA_UI_ENHANCEMENT);
+                      if (nokiaUiEnhancement != null) {
+                          multiTouchSupported = nokiaUiEnhancement.contains("EnableMultiPointTouchEvents");
+                      }
+                      instance = new Display();
+                  }
+                  return instance;
+              }
+
+              private Display() {
+              }
+
+              public static void initDisplay() {
+                  instance = null;
+              }
+
+              public static void postEvent(Event event) {
+                  queue.postEvent(event);
+              }
+
+              static EventQueue getEventQueue() {
+                  return queue;
+              }'''),
+               java('''    private SlotSession ownerSession;
+
+              public static Display getDisplay(MIDlet midlet) {
+                  SlotSession session = SlotRegistry.current();
+                  if (session == null) {
+                      if (instance == null && midlet != null) {
+                          applyNokiaUiEnhancement(midlet);
+                          instance = new Display(null);
+                      }
+                      return instance;
+                  }
+                  Display d = session.getDisplay();
+                  if (d == null && midlet != null) {
+                      applyNokiaUiEnhancement(midlet);
+                      d = new Display(session);
+                      session.setDisplay(d);
+                  }
+                  return d;
+              }
+
+              private static void applyNokiaUiEnhancement(MIDlet midlet) {
+                  String nokiaUiEnhancement = midlet.getAppProperty(Descriptor.NOKIA_UI_ENHANCEMENT);
+                  if (nokiaUiEnhancement != null) {
+                      multiTouchSupported = nokiaUiEnhancement.contains("EnableMultiPointTouchEvents");
+                  }
+              }
+
+              private Display(SlotSession session) {
+                  this.ownerSession = session;
+              }
+
+              public static void initDisplay() {
+                  instance = null;
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      session.setDisplay(null);
+                  }
+              }
+
+              public static void postEvent(Event event) {
+                  getEventQueue().postEvent(event);
+              }
+
+              static EventQueue getEventQueue() {
+                  SlotSession session = SlotRegistry.current();
+                  return session != null ? session.eventQueue() : queue;
+              }
+
+              EventQueue getOwnerEventQueue() {
+                  return ownerSession != null ? ownerSession.eventQueue() : queue;
+              }
+
+              SlotSession getOwnerSession() {
+                  return ownerSession;
+              }
+
+              public int getSlotId() {
+                  return ownerSession != null ? ownerSession.slot : 0;
+              }
+
+              void postEventOnQueue(Event event) {
+                  getOwnerEventQueue().postEvent(event);
+              }'''), "private SlotSession ownerSession;")
+          jedit(DI, java('''            showAlert(alert);
+                  }
+                  current = disp;
+                  showCurrent();'''),
+               java('''            showAlert(alert);
+                  }
+                  if (disp != null) {
+                      disp.setOwnerDisplay(this);
+                  }
+                  current = disp;
+                  showCurrent();'''), "disp.setOwnerDisplay(this);\n\t\t}\n\t\tcurrent = disp;")
+          jedit(DI, java('''        showAlert(alert);
+                  current = alert;
+                  showCurrent();'''),
+               java('''        showAlert(alert);
+                  alert.setOwnerDisplay(this);
+                  disp.setOwnerDisplay(this);
+                  current = alert;
+                  showCurrent();'''), "alert.setOwnerDisplay(this);")
+          jedit(DI, "ContextHolder.getActivity().setCurrent(current);",
+               "ContextHolder.getActivity().setCurrent(ownerSession != null ? ownerSession : SlotRegistry.current(), current);",
+               "setCurrent(ownerSession != null")
+          jedit(DI, "postEvent(RunnableEvent.getInstance(r));", "postEventOnQueue(RunnableEvent.getInstance(r));", "postEventOnQueue(RunnableEvent")
+
+          # -------------------------------------------------------------- EventQueue
+          EQ = "java/javax/microedition/lcdui/event/EventQueue.java"
+          jedit(EQ, "import javax.microedition.util.LinkedList;",
+               java('''import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.locks.ReentrantLock;
+
+          import javax.microedition.shell.SlotRegistry;
+          import javax.microedition.shell.SlotSession;
+          import javax.microedition.util.LinkedList;'''), "ReentrantLock;")
+          jedit(EQ, "    private final Object interlock = new Object();", "    private final ReentrantLock interlock = new ReentrantLock();", "ReentrantLock interlock")
+          jedit(EQ, "    private boolean enabled;", "    private volatile boolean enabled;\n    private SlotSession session;", "private SlotSession session;")
+          jedit(EQ, java('''    public void postEvent(Event event) {
+
+                  if (immediate) { // the immediate processing mode is enabled
+                      event.enterQueue();
+                      synchronized (callbackLock) {
+                          event.run(); // process event on the spot
+                      }
+                      return;      // and nothing to do here
+                  }'''),
+               java('''    public void setSession(SlotSession session) {
+                  this.session = session;
+              }
+
+              public void postEvent(Event event) {
+                  if (!enabled) { // the queue is stopped (game window closed)
+                      event.recycle();
+                      return;
+                  }
+
+                  if (immediate) { // the immediate processing mode is enabled
+                      event.enterQueue();
+                      SlotSession owner = session;
+                      SlotSession previous = owner != null ? SlotRegistry.bound() : null;
+                      if (owner != null) {
+                          SlotRegistry.bind(owner);
+                      }
+                      try {
+                          synchronized (callbackLock) {
+                              event.run(); // process event on the spot
+                          }
+                      } finally {
+                          if (owner != null) {
+                              if (previous != null) {
+                                  SlotRegistry.bind(previous);
+                              } else {
+                                  SlotRegistry.unbind();
+                              }
+                          }
+                      }
+                      return;      // and nothing to do here
+                  }'''), "public void setSession(SlotSession session)")
+          jedit(EQ, java('''        if (thread == null) {
+                      thread = new Thread(this, "MIDletEventQueue");
+                      thread.start();
+                  }'''),
+               java('''        if (thread == null) {
+                      SlotSession owner = session;
+                      thread = new Thread(this, owner != null ? "MIDletEventQueue-" + owner.slot : "MIDletEventQueue");
+                      thread.start();
+                  }'''), "MIDletEventQueue-")
+          jedit(EQ, java('''        synchronized (interlock) {
+                      thread = null;
+                  }
+              }'''),
+               java('''        boolean locked = false;
+                  try {
+                      locked = interlock.tryLock(2000, TimeUnit.MILLISECONDS);
+                  } catch (InterruptedException ignored) {
+                      Thread.currentThread().interrupt();
+                  }
+                  if (!locked) {
+                      System.err.println("EventQueue.stopProcessing: event thread is still busy");
+                  }
+                  thread = null;
+                  if (locked) {
+                      interlock.unlock();
+                  }
+              }'''), "interlock.tryLock")
+          jedit(EQ, java('''    public void run() {
+                  synchronized (interlock) {
+                      running = true;'''),
+               java('''    public void run() {
+                  SlotSession owner = session;
+                  if (owner != null) {
+                      SlotRegistry.bind(owner);
+                  }
+                  interlock.lock();
+                  try {
+                      running = true;'''), "interlock.lock();")
+          jedit(EQ, java('''                            running = true;
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }'''),
+               java('''                            running = true;
+                                  }
+                              }
+                          }
+                      }
+                  } finally {
+                      interlock.unlock();
+                  }
+              }'''), "} finally {\n\t\t\tinterlock.unlock();")
+
+          # ----------------------------------------------------------------- Canvas
+          C = LC + "Canvas.java"
+          jedit_all(C, "Display.postEvent(", "postEvent(", "@@never@@")
+          jedit(C, "    private static int screenGravity;",
+               java('''    private static int screenGravity;
+              private static int tabBarHeight;
+
+              /** Height of the window tab bar above the canvas (the virtual keys do not scale with it). */
+              public static void setTabBarHeight(int height) {
+                  tabBarHeight = height;
+              }
+
+              public static int getTabBarHeight() {
+                  return tabBarHeight;
+              }
+
+              private VirtualKeyboard getOwnerKeyboard() {
+                  Display d = getOwnerDisplay();
+                  if (d != null) {
+                      SlotSession s = d.getOwnerSession();
+                      if (s != null) {
+                          return s.getVk();
+                      }
+                  }
+                  return ContextHolder.getVk();
+              }'''), "getOwnerKeyboard()")
+          jedit(C, "import javax.microedition.shell.MicroActivity;",
+               "import javax.microedition.shell.MicroActivity;\nimport javax.microedition.shell.SlotRegistry;\nimport javax.microedition.shell.SlotSession;",
+               "shell.SlotSession;")
+          jedit(C, java('''        int scaledDisplayHeight;
+                  VirtualKeyboard vk = ContextHolder.getVk();'''),
+               java('''        int scaledDisplayHeight;
+                  VirtualKeyboard vk = getOwnerKeyboard();'''), "VirtualKeyboard vk = getOwnerKeyboard();")
+          jedit(C, "        Display.getEventQueue().serviceRepaints(paintEvent);",
+               java('''        Display ownerDisplay = getOwnerDisplay();
+                  (ownerDisplay != null ? ownerDisplay.getOwnerEventQueue() : Display.getEventQueue())
+                          .serviceRepaints(paintEvent);'''), "ownerDisplay.getOwnerEventQueue()")
+          jedit(C, java('''            overlayView.setVisibility(true);
+                      overlay = ContextHolder.getVk();
+                      if (overlay != null) {'''),
+               java('''            overlayView.setVisibility(true);
+                      overlay = getOwnerKeyboard();
+                      if (overlay != null) {'''), "overlay = getOwnerKeyboard();")
+          jedit(C, java('''            overlayView.setVisibility(false);
+                      if (overlay != null) {
+                          overlay.setTarget(null);
+                          overlay.cancel();
+                          overlay = null;
+                      }'''),
+               java('''            Display ownerDisplay = getOwnerDisplay();
+                      if (ownerDisplay == null || ownerDisplay.getSlotId() == SlotRegistry.getFocusedSlot()) {
+                          overlayView.setVisibility(false);
+                      }
+                      if (overlay != null) {
+                          if (overlay instanceof VirtualKeyboard) {
+                              ((VirtualKeyboard) overlay).clearTarget(Canvas.this);
+                          } else {
+                              overlay.setTarget(null);
+                          }
+                          overlay.cancel();
+                          overlay = null;
+                      }'''), "clearTarget(Canvas.this)")
+
+          # ------------------------------------------------------------ OverlayView
+          OV = LC + "overlay/OverlayView.java"
+          jedit(OV, "import android.util.AttributeSet;\nimport android.view.View;",
+               "import android.util.AttributeSet;\nimport android.view.MotionEvent;\nimport android.view.View;",
+               "import android.view.MotionEvent;")
+          jedit(OV, "import javax.microedition.lcdui.graphics.CanvasWrapper;",
+               java('''import javax.microedition.lcdui.graphics.CanvasWrapper;
+          import javax.microedition.lcdui.keyboard.VirtualKeyboard;
+          import javax.microedition.shell.SlotRegistry;
+          import javax.microedition.shell.SlotSession;
+          import javax.microedition.util.ContextHolder;'''), "shell.SlotRegistry;")
+          jedit(OV, java('''    public void setLocation(int x, int y) {
+                  this.x = x;
+                  this.y = y;
+              }'''),
+               java('''    public void setLocation(int x, int y) {
+                  this.x = x;
+                  this.y = y;
+              }
+
+              public int getLocationY() {
+                  return y;
+              }
+
+              @Override
+              public boolean onTouchEvent(MotionEvent event) {
+                  if (!visible) {
+                      return super.onTouchEvent(event);
+                  }
+                  SlotSession focused = SlotRegistry.focused();
+                  VirtualKeyboard vk = focused != null ? focused.getVk() : ContextHolder.getVk();
+                  if (vk == null) {
+                      return super.onTouchEvent(event);
+                  }
+                  int action = event.getActionMasked();
+                  int index = event.getActionIndex();
+                  int id = event.getPointerId(index);
+                  float px = event.getX(index) - x;
+                  float py = event.getY(index) - y;
+                  switch (action) {
+                      case MotionEvent.ACTION_DOWN:
+                      case MotionEvent.ACTION_POINTER_DOWN:
+                          return vk.pointerPressed(id, px, py);
+                      case MotionEvent.ACTION_UP:
+                      case MotionEvent.ACTION_POINTER_UP:
+                          vk.pointerReleased(id, px, py);
+                          return true;
+                      case MotionEvent.ACTION_MOVE:
+                          for (int i = 0; i < event.getPointerCount(); i++) {
+                              vk.pointerDragged(event.getPointerId(i), event.getX(i) - x, event.getY(i) - y);
+                          }
+                          return true;
+                      case MotionEvent.ACTION_CANCEL:
+                          vk.cancel();
+                          return true;
+                      default:
+                          return super.onTouchEvent(event);
+                  }
+              }'''), "public boolean onTouchEvent")
+          jedit(OV, java('''        layers.add(layer);
+              }
+
+              public void addLayer(Layer layer, int order) {'''),
+               java('''        layers.add(layer);
+                  postInvalidate();
+              }
+
+              public void addLayer(Layer layer, int order) {'''), "layers.add(layer);\n\t\tpostInvalidate();")
+          jedit(OV, java('''    public void removeLayer(Layer layer) {
+                  layers.remove(layer);
+              }'''),
+               java('''    public void removeLayer(Layer layer) {
+                  layers.remove(layer);
+                  postInvalidate();
+              }'''), "layers.remove(layer);\n\t\tpostInvalidate();")
+
+          # --------------------------------------------------------- VirtualKeyboard
+          jedit(VK, "    private final Handler handler;",
+               "    private final Handler handler;\n    private final HandlerThread handlerThread;", "private final HandlerThread handlerThread;")
+          jedit(VK, java('''        HandlerThread thread = new HandlerThread("MidletVirtualKeyboard");
+                  thread.start();
+                  handler = new Handler(thread.getLooper());'''),
+               java('''        HandlerThread thread = new HandlerThread("MidletVirtualKeyboard");
+                  thread.start();
+                  handlerThread = thread;
+                  handler = new Handler(thread.getLooper());'''), "handlerThread = thread;")
+          jedit(VK, "        float keySize = getKeySize(screen.width(), screen.height());\n        fitRowsToBand",
+               "        float keySize = getKeySize(screen.width(), screen.height() + Canvas.getTabBarHeight());\n        fitRowsToBand",
+               "screen.height() + Canvas.getTabBarHeight()")
+          jedit(VK, java('''    @Override
+              public void setTarget(Canvas canvas) {
+                  target = canvas;
+                  highlightGroup(-1);
+              }'''),
+               java('''    @Override
+              public void setTarget(Canvas canvas) {
+                  target = canvas;
+                  highlightGroup(-1);
+              }
+
+              /** Detaches the keyboard from this canvas (only if it is still the target). */
+              public void clearTarget(Canvas canvas) {
+                  if (target == canvas) {
+                      setTarget(null);
+                  }
+              }
+
+              /** Stops the keyboard thread when its game window is closed. */
+              public void shutdown() {
+                  cancel();
+                  handler.removeCallbacksAndMessages(null);
+                  target = null;
+                  if (android.os.Build.VERSION.SDK_INT >= 18) {
+                      handlerThread.quitSafely();
+                  } else {
+                      handlerThread.quit();
+                  }
+              }'''), "public void shutdown()")
+
+          # ------------------------------------------------------------ MicroLoader
+          ML = SH + "MicroLoader.java"
+          jedit(ML, java('''        Display.initDisplay();
+                  Graphics3D.initGraphics3D();
+                  File cacheDir = ContextHolder.getCacheDir();
+                  // Some phones return null here
+                  if (cacheDir != null && cacheDir.exists()) {
+                      FileUtils.clearDirectory(cacheDir);
+                  }'''),
+               java('''        Display.initDisplay();
+                  if (SlotRegistry.count() <= 1) {
+                      // other windows may be using these, so only the first one resets them
+                      Graphics3D.initGraphics3D();
+                      File cacheDir = ContextHolder.getCacheDir();
+                      // Some phones return null here
+                      if (cacheDir != null && cacheDir.exists()) {
+                          FileUtils.clearDirectory(cacheDir);
+                      }
+                  }'''), "SlotRegistry.count() <= 1")
+          jedit(ML, "            File dexOptDir = new File(codeCacheDir, Config.DEX_OPT_CACHE_DIR);",
+               "            File dexOptDir = new File(codeCacheDir, Config.DEX_OPT_CACHE_DIR + SlotRegistry.dirSuffix());",
+               "DEX_OPT_CACHE_DIR + SlotRegistry.dirSuffix()")
+          jedit(ML, java('''    private void setProperties() {
+                  final Locale defaultLocale = Locale.getDefault();
+                  final String country = defaultLocale.getCountry();
+                  System.setProperty("microedition.locale", defaultLocale.getLanguage()
+                          + (country.length() == 2 ? "-" + country : ""));'''),
+               java('''    private static void setProp(boolean sys, String key, String value) {
+                  if (sys) {
+                      System.setProperty(key, value);
+                  }
+                  MidletSystem.setProperty(key, value);
+              }
+
+              private void setProperties(boolean sys) {
+                  final Locale defaultLocale = Locale.getDefault();
+                  final String country = defaultLocale.getCountry();
+                  setProp(sys, "microedition.locale", defaultLocale.getLanguage()
+                          + (country.length() == 2 ? "-" + country : ""));'''), "private void setProperties(boolean sys)")
+          jedit(ML, java('''        String dataUri = "file:///c:" + Config.getDataDir().substring(primaryStoragePath.length()) + appDirName;'''),
+               java('''        String dataUri = "file:///c:" + Config.getDataDir().substring(primaryStoragePath.length())
+                          + appDirName + SlotRegistry.dirSuffix();'''), "appDirName + SlotRegistry.dirSuffix()")
+          jedit(ML, java('''        System.setProperty("fileconn.dir.cache", dataUri + "/cache");
+                  System.setProperty("fileconn.dir.private", dataUri + "/private");
+                  System.setProperty("fileconn.dir.music", musicUri);
+                  System.setProperty("user.home", Config.getFsInternalDir());
+              }'''),
+               java('''        setProp(sys, "fileconn.dir.cache", dataUri + "/cache");
+                  setProp(sys, "fileconn.dir.private", dataUri + "/private");
+                  setProp(sys, "fileconn.dir.music", musicUri);
+                  setProp(sys, "user.home", Config.getFsInternalDir());
+              }'''), 'setProp(sys, "user.home"')
+          jedit(ML, java('''            // Apply configuration to the launching MIDlet
+                      if (params.showKeyboard) {
+                          ContextHolder.setVk(new VirtualKeyboard(params));
+                      } else {
+                          ContextHolder.setVk(null);
+                      }
+                      setProperties();
+          '''),
+               java('''            // Apply configuration to the launching MIDlet
+                      applyKeyboardConfiguration();
+                      setProperties(true);
+          '''), "applyKeyboardConfiguration();\n\t\t\tsetProperties(true);")
+          jedit(ML, "    void applyConfiguration() {",
+               java('''    /** Creates the virtual keyboard of the window this loader belongs to. */
+              void applyKeyboardConfiguration() {
+                  if (params.showKeyboard) {
+                      ContextHolder.setVk(new VirtualKeyboard(params));
+                  } else {
+                      ContextHolder.setVk(null);
+                  }
+              }
+
+              /** Applies only what belongs to one game window (used for the extra windows). */
+              void applySessionConfiguration() {
+                  try {
+                      if (params.serverMode == 1) {
+                          org.microemu.cldc.socket.HostOverride.set(params.serverHost, params.serverPort);
+                      } else {
+                          org.microemu.cldc.socket.HostOverride.clear();
+                      }
+                      setProperties(false);
+                      final String[] propLines = params.systemProperties.split("\\n");
+                      for (String line : propLines) {
+                          String[] prop = line.split(":[ ]*", 2);
+                          if (prop.length == 2) {
+                              MidletSystem.setProperty(prop[0], prop[1]);
+                          }
+                      }
+                      try {
+                          Charset.forName(MidletSystem.getProperty("microedition.encoding"));
+                      } catch (Exception e) {
+                          MidletSystem.setProperty("microedition.encoding", "ISO-8859-1");
+                      }
+                  } catch (Exception e) {
+                      e.printStackTrace();
+                  }
+              }
+
+              void applyConfiguration() {'''), "void applySessionConfiguration()")
+
+          # ------------------------------------------------------------------ MIDlet
+          MI = "java/javax/microedition/midlet/MIDlet.java"
+          jedit(MI, "import javax.microedition.shell.MidletThread;",
+               "import javax.microedition.shell.MidletThread;\nimport javax.microedition.shell.SlotRegistry;\nimport javax.microedition.shell.SlotSession;",
+               "shell.SlotSession;")
+          jedit(MI, java('''    public static void initProps(Map<String, String> p) {
+                  properties = p;
+              }
+
+              public String getAppProperty(String key) {
+                  String value = properties.get(key);'''),
+               java('''    public static void initProps(Map<String, String> p) {
+                  properties = p;
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      session.setProperties(p);
+                  }
+              }
+
+              public String getAppProperty(String key) {
+                  SlotSession session = SlotRegistry.current();
+                  Map<String, String> map = session != null ? session.getProperties() : null;
+                  if (map == null) {
+                      map = properties;
+                  }
+                  String value = map != null ? map.get(key) : null;'''), "session.setProperties(p);")
+
+          # ------------------------------------------------------------- MidletSystem
+          MS = SH + "MidletSystem.java"
+          edit(MS, '''    static void setProperty(String key, String value) {
+                  PROPERTY.put(key, value);
+              }''',
+               '''    static void setProperty(String key, String value) {
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      session.setSystemProperty(key, value);
+                  } else {
+                      PROPERTY.put(key, value);
+                  }
+              }''', "session.setSystemProperty(key, value);")
+          edit(MS, '''        String value = PROPERTY.get(key);
+                  if (Display.isMultiTouchSupported() && key.equals("com.nokia.pointer.number")) {
+                      return Display.getDisplay(null).getPointerNumber();
+                  }''',
+               '''        SlotSession session = SlotRegistry.current();
+                  String value = session != null ? session.getSystemProperty(key) : PROPERTY.get(key);
+                  if (Display.isMultiTouchSupported() && key.equals("com.nokia.pointer.number")) {
+                      return Display.getPointerNumber();
+                  }''', "session.getSystemProperty(key) : PROPERTY")
+
+          # -------------------------------------------------------------- RecordStore
+          RS = "java/javax/microedition/rms/RecordStore.java"
+          jedit(RS, "    private static final AndroidRecordStoreManager recordStoreManager = new AndroidRecordStoreManager();",
+               java('''    private static final AndroidRecordStoreManager fallbackManager = new AndroidRecordStoreManager();
+
+              private static AndroidRecordStoreManager manager() {
+                  SlotSession session = SlotRegistry.current();
+                  return session != null ? session.rms() : fallbackManager;
+              }'''), "fallbackManager")
+          jedit(RS, "import javax.microedition.rms.impl.AndroidRecordStoreManager;",
+               "import javax.microedition.rms.impl.AndroidRecordStoreManager;\nimport javax.microedition.shell.SlotRegistry;\nimport javax.microedition.shell.SlotSession;",
+               "shell.SlotSession;")
+          jedit_all(RS, "recordStoreManager.", "manager().", "@@never3@@")
+
+          # ----------------------------------------------------------- AppClassLoader
+          AC = SH + "AppClassLoader.java"
+          jedit(AC, java('''    private static AppClassLoader instance;
+              private static ZipFile zipFile;
+              private static String dataDir;
+              private static File oldResDir;'''),
+               java('''    private static AppClassLoader fallbackInstance;
+              private static String fallbackDataDir;
+              private ZipFile zipFile;
+              private File oldResDir;'''), "fallbackInstance")
+          jedit(AC, "        instance = this;",
+               java('''        SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      session.classLoader = this;
+                  } else {
+                      fallbackInstance = this;
+                  }'''), "session.classLoader = this;")
+          jedit(AC, java('''    public static void setDataDir(File appDir) {
+                  dataDir = appDir.getParentFile().getParent() + Config.MIDLET_DATA_DIR + appDir.getName();
+              }'''),
+               java('''    public static void setDataDir(File appDir) {
+                  String dir = appDir.getParentFile().getParent() + Config.MIDLET_DATA_DIR + appDir.getName();
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      // window 1 keeps the original data folder, the others get their own
+                      session.dataDir = dir + SlotRegistry.dirSuffix();
+                  } else {
+                      fallbackDataDir = dir;
+                  }
+              }'''), "session.dataDir = dir")
+          jedit(AC, java('''    public static String getDataDir() {
+                  return dataDir;
+              }'''),
+               java('''    public static String getDataDir() {
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null && session.dataDir != null) {
+                      return session.dataDir;
+                  }
+                  return fallbackDataDir;
+              }'''), "session.dataDir != null")
+          jedit(AC, java('''        if (zipFile == null) {
+                      final File file = new File(oldResDir, name);'''),
+               java('''        AppClassLoader loader = getInstance();
+                  if (loader == null) {
+                      Log.e(TAG, "getResourceBytes: no class loader for " + name);
+                      return null;
+                  }
+                  ZipFile zipFile = loader.zipFile;
+                  if (zipFile == null) {
+                      final File file = new File(loader.oldResDir, name);'''), "AppClassLoader loader = getInstance();")
+          jedit(AC, java('''    public static AppClassLoader getInstance() {
+                  return instance;
+              }'''),
+               java('''    public static AppClassLoader getInstance() {
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null && session.classLoader != null) {
+                      return session.classLoader;
+                  }
+                  return fallbackInstance;
+              }'''), "session.classLoader != null")
+
+          # ----------------------------------------------------------- ContextHolder
+          CH = "java/javax/microedition/util/ContextHolder.java"
+          jedit(CH, java('''    public static VirtualKeyboard getVk() {
+                  return vk;
+              }
+
+              public static void setVk(VirtualKeyboard vk) {
+                  ContextHolder.vk = vk;
+              }'''),
+               java('''    public static VirtualKeyboard getVk() {
+                  SlotSession session = SlotRegistry.current();
+                  if (session == null) {
+                      session = SlotRegistry.focused();
+                  }
+                  if (session != null) {
+                      return session.getVk();
+                  }
+                  return vk;
+              }
+
+              public static void setVk(VirtualKeyboard vk) {
+                  SlotSession session = SlotRegistry.current();
+                  if (session != null) {
+                      session.setVk(vk);
+                  }
+                  ContextHolder.vk = vk;
+              }'''), "session.setVk(vk);")
+
+          # ------------------------------------------------------------------- Timer
+          TM = SH + "custom/Timer.java"
+          edit(TM, "    /* This object will be used in synchronization purposes */\n    private final TimerImpl impl;\n",
+               "    /* This object will be used in synchronization purposes */\n    private final TimerImpl impl;\n    private final javax.microedition.shell.SlotSession slotSession;\n", "slotSession;")
+          edit(TM, '''        this.impl = new TimerImpl(name, isDaemon);
+                  this.finalizer = new FinalizerHelper(impl);
+              }''',
+               '''        this.impl = new TimerImpl(name, isDaemon);
+                  this.finalizer = new FinalizerHelper(impl);
+                  this.slotSession = javax.microedition.shell.SlotRegistry.current();
+                  if (slotSession != null) {
+                      // so that the timers of a closed game window are stopped
+                      slotSession.registerTimer(this);
+                  }
+              }''', "slotSession.registerTimer(this);")
+          edit(TM, '''    public void cancel() {
+                  impl.cancel();
+              }''',
+               '''    public void cancel() {
+                  impl.cancel();
+                  if (slotSession != null) {
+                      slotSession.unregisterTimer(this);
+                  }
+              }''', "slotSession.unregisterTimer(this);")
+
+          # ContextHolder imports
+          jedit(CH, "import javax.microedition.shell.AppClassLoader;",
+               "import javax.microedition.shell.AppClassLoader;\nimport javax.microedition.shell.SlotRegistry;\nimport javax.microedition.shell.SlotSession;",
+               "shell.SlotSession;")
+
+          # ------------------------------------------------------------ MicroActivity
+          MA = SH + "MicroActivity.java"
+          jedit_all(MA, "ContextHolder.getVk()", "focusedVk()", "private VirtualKeyboard focusedVk()")
+          jedit_all(MA, "microLoader.getOrientation()", "focusedLoader().getOrientation()", "focusedLoader().getOrientation()")
+          jedit_all(MA, "microLoader.takeScreenshot(", "focusedLoader().takeScreenshot(", "focusedLoader().takeScreenshot(")
+          jedit(MA, "import android.widget.EditText;", "import android.widget.EditText;\nimport android.widget.FrameLayout;", "import android.widget.FrameLayout;")
+          jedit(MA, "import java.util.Arrays;", "import java.util.ArrayList;\nimport java.util.Arrays;", "import java.util.ArrayList;")
+          jedit(MA, "    private String appPath;\n",
+               java('''    private String appPath;
+              private final ArrayList<SlotCell> cells = new ArrayList<>();
+              private LinearLayout slotHost;
+              private SlotTabBar tabBar;
+              private boolean addingSlots;
+              private int pendingSlots;
+              private String addingPath;
+              private String addingName;
+          '''), "private SlotTabBar tabBar;")
+          jedit(MA, "        String arguments = intent.getStringExtra(KEY_START_ARGUMENTS);\n",
+               java('''        for (SlotSession old : SlotRegistry.all()) {
+                      old.shutdownResources();
+                      SlotRegistry.remove(old);
+                  }
+                  SlotSession session0 = SlotRegistry.create(0);
+                  session0.initializeApp(appPath, appName);
+                  SlotRegistry.bind(session0);
+                  SlotRegistry.setFocusedSlot(0);
+                  setupSlotViews(session0);
+                  String arguments = intent.getStringExtra(KEY_START_ARGUMENTS);
+          '''), "setupSlotViews(session0);")
+          jedit(MA, "        microLoader = new MicroLoader(this, appPath);\n",
+               "        microLoader = new MicroLoader(this, appPath);\n        session0.microLoader = microLoader;\n", "session0.microLoader = microLoader;")
+          jedit(MA, "    public boolean dispatchKeyEvent(KeyEvent event) {\n",
+               "    public boolean dispatchKeyEvent(KeyEvent event) {\n        SlotSession focusedSession = SlotRegistry.focused();\n        if (focusedSession != null) {\n            SlotRegistry.bind(focusedSession);\n        }\n",
+               "SlotSession focusedSession = SlotRegistry.focused();")
+
+          # loading a MIDlet: now works for any slot
+          jedit(MA, java('''    private void loadMIDlet() throws Exception {
+                  LinkedHashMap<String, String> midlets = microLoader.loadMIDletList();'''),
+               java('''    private void loadMIDlet() throws Exception {
+                  loadMIDlet(microLoader);
+              }
+
+              private void loadMIDlet(MicroLoader loader) throws Exception {
+                  final SlotSession session = SlotRegistry.current();
+                  LinkedHashMap<String, String> midlets = loader.loadMIDletList();'''), "private void loadMIDlet(MicroLoader loader)")
+          jedit(MA, java('''            MidletThread.create(microLoader, midletsClassArray[0]);
+                  } else {
+                      showMidletDialog(midletsNameArray, midletsClassArray);'''),
+               java('''            MidletThread.create(loader, midletsClassArray[0]);
+                  } else {
+                      showMidletDialog(loader, session, midletsNameArray, midletsClassArray);'''), "showMidletDialog(loader, session,")
+          jedit(MA, "    private void showMidletDialog(String[] names, final String[] classes) {",
+               "    private void showMidletDialog(final MicroLoader loader, final SlotSession session, String[] names, final String[] classes) {",
+               "final MicroLoader loader, final SlotSession session")
+          jedit(MA, "                    String clazz = classes[n];\n",
+               "                    SlotRegistry.bind(session);\n                    String clazz = classes[n];\n", "SlotRegistry.bind(session);\n\t\t\t\t\tString clazz")
+          jedit(MA, "                    MidletThread.create(microLoader, clazz);", "                    MidletThread.create(loader, clazz);", "MidletThread.create(loader, clazz);")
+          jedit(MA, "                    d.dismiss();\n                    MidletThread.notifyDestroyed();",
+               "                    d.dismiss();\n                    SlotRegistry.bind(session);\n                    MidletThread.notifyDestroyed();", "SlotRegistry.bind(session);\n\t\t\t\t\tMidletThread.notifyDestroyed();")
+
+          # setCurrent per window
+          jedit(MA, java('''    public void setCurrent(Displayable displayable) {
+                  ViewHandler.postEvent(new SetCurrentEvent(current, displayable));
+                  current = displayable;
+              }'''),
+               java('''    public void setCurrent(Displayable displayable) {
+                  setCurrent(SlotRegistry.current(), displayable);
+              }
+
+              public void setCurrent(SlotSession session, Displayable displayable) {
+                  if (session == null) {
+                      session = SlotRegistry.focused();
+                  }
+                  if (session == null) {
+                      return;
+                  }
+                  Displayable previous = session.current;
+                  ViewHandler.postEvent(new SetCurrentEvent(session, previous, displayable));
+                  session.current = displayable;
+                  if (session.slot == SlotRegistry.getFocusedSlot()) {
+                      current = displayable;
+                  }
+              }'''), "public void setCurrent(SlotSession session, Displayable displayable)")
+
+          # the SetCurrentEvent class
+          def replace_between(path, start, end, new, marker):
+              p = SRC / path
+              text = p.read_text(encoding="utf-8")
+              if marker in text:
+                  print("already applied:", path)
+                  return
+              if text.count(start) != 1 or text.count(end) != 1:
+                  sys.exit("markers not found exactly once in %s" % path)
+              a = text.index(start)
+              b = text.index(end)
+              if b < a:
+                  sys.exit("bad marker order in %s" % path)
+              p.write_text(text[:a] + new + text[b:], encoding="utf-8")
+              print("patched (block):", path)
+
+
+          SLOT_METHODS = java(r'''    // ---------------------------------------------------------- game windows (slots)
+
+              private static final int MAX_SLOTS = 100;
+
+              private interface GamePicked {
+                  void onPicked(String path, String name);
+              }
+
+              private final Runnable addOneSlot = new Runnable() {
+                  @Override
+                  public void run() {
+                      addOneSlotStep();
+                  }
+              };
+
+              private final SlotTabBar.Listener tabBarListener = new SlotTabBar.Listener() {
+                  @Override
+                  public void onAddOne() {
+                      addSlots(1);
+                  }
+
+                  @Override
+                  public void onCloseCurrent() {
+                      closeFocusedSlot();
+                  }
+
+                  @Override
+                  public void onPickGame() {
+                      pickGameForNewSlot();
+                  }
+
+                  @Override
+                  public void onTabSelected(int position) {
+                      if (position >= 0 && position < cells.size()) {
+                          selectSlot(cells.get(position).slot);
+                      }
+                  }
+              };
+
+              private VirtualKeyboard focusedVk() {
+                  SlotSession f = SlotRegistry.focused();
+                  return f != null ? f.getVk() : ContextHolder.getVk();
+              }
+
+              private MicroLoader focusedLoader() {
+                  SlotSession f = SlotRegistry.focused();
+                  return f != null && f.microLoader != null ? f.microLoader : microLoader;
+              }
+
+              private void setupSlotViews(SlotSession session0) {
+                  int barHeight = SlotTabBar.heightPx(this);
+                  LinearLayout column = new LinearLayout(this);
+                  column.setOrientation(LinearLayout.VERTICAL);
+                  tabBar = new SlotTabBar(this);
+                  tabBar.setListener(tabBarListener);
+                  column.addView(tabBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barHeight));
+                  slotHost = new LinearLayout(this);
+                  slotHost.setOrientation(LinearLayout.VERTICAL);
+                  column.addView(slotHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  binding.displayableContainer.addView(column, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  Canvas.setTabBarHeight(barHeight);
+                  SlotRegistry.setMultiSlot(false);
+                  SlotCell cell0 = newCell(0);
+                  cell0.clearPlaceholder();
+                  session0.container = cell0;
+                  showFocusedSlot();
+              }
+
+              private SlotCell newCell(final int slot) {
+                  SlotCell cell = new SlotCell(this, slot);
+                  cell.setOnEmptyTap(new SlotCell.OnEmptyTap() {
+                      @Override
+                      public void onEmptyCell(int s) {
+                          showSlotGamePicker(s);
+                      }
+                  });
+                  int pos = 0;
+                  while (pos < cells.size() && cells.get(pos).slot < slot) {
+                      pos++;
+                  }
+                  cells.add(pos, cell);
+                  cell.showPlaceholder();
+                  return cell;
+              }
+
+              private SlotCell cellOf(int slot) {
+                  for (SlotCell c : cells) {
+                      if (c.slot == slot) {
+                          return c;
+                      }
+                  }
+                  return null;
+              }
+
+              private int positionOf(int slot) {
+                  for (int i = 0; i < cells.size(); i++) {
+                      if (cells.get(i).slot == slot) {
+                          return i;
+                      }
+                  }
+                  return 0;
+              }
+
+              private int nextFreeSlot() {
+                  for (int i = 0; i < MAX_SLOTS; i++) {
+                      if (cellOf(i) == null && SlotRegistry.get(i) == null) {
+                          return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              private void showFocusedSlot() {
+                  if (slotHost == null) {
+                      return;
+                  }
+                  slotHost.removeAllViews();
+                  SlotCell focusedCell = cellOf(SlotRegistry.getFocusedSlot());
+                  if (focusedCell == null && !cells.isEmpty()) {
+                      focusedCell = cells.get(0);
+                  }
+                  if (focusedCell != null) {
+                      ViewGroup parent = (ViewGroup) focusedCell.getParent();
+                      if (parent != null) {
+                          parent.removeView(focusedCell);
+                      }
+                      slotHost.addView(focusedCell, new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  }
+                  int[] labels = new int[cells.size()];
+                  for (int i = 0; i < labels.length; i++) {
+                      labels[i] = cells.get(i).slot + 1;
+                  }
+                  tabBar.refresh(labels, positionOf(focusedCell != null ? focusedCell.slot : 0));
+              }
+
+              private void selectSlot(int slot) {
+                  SlotRegistry.setFocusedSlot(slot);
+                  showFocusedSlot();
+                  onSlotFocusChanged();
+              }
+
+              private void onSlotFocusChanged() {
+                  if (binding == null) {
+                      return;
+                  }
+                  SlotSession f = SlotRegistry.focused();
+                  if (f != null) {
+                      SlotRegistry.bind(f);
+                  }
+                  current = f != null ? f.current : null;
+                  int focusedSlot = SlotRegistry.getFocusedSlot();
+                  for (SlotSession s : SlotRegistry.all()) {
+                      VirtualKeyboard vk = s.getVk();
+                      if (vk == null) {
+                          continue;
+                      }
+                      if (s.slot == focusedSlot) {
+                          vk.setView(binding.overlayView);
+                          binding.overlayView.addLayer(vk);
+                      } else {
+                          vk.setTarget(null);
+                          binding.overlayView.removeLayer(vk);
+                      }
+                  }
+                  VirtualKeyboard vk = focusedVk();
+                  if (vk != null && f != null && f.microLoader != null) {
+                      setOrientation(vk.isPhone() ? ORIENTATION_PORTRAIT : f.microLoader.getOrientation());
+                  }
+                  applyChrome(current);
+              }
+
+              /** Toolbar, status bar and overlay position for the displayable of the focused window. */
+              private void applyChrome(Displayable next) {
+                  ActionBar actionBar = Objects.requireNonNull(getSupportActionBar());
+                  LinearLayout.LayoutParams layoutParams = (LinearLayout.LayoutParams) binding.toolbar.getLayoutParams();
+                  int toolbarHeight = 0;
+                  if (next instanceof Canvas) {
+                      hideSystemUI();
+                      if (!actionBarEnabled) {
+                          actionBar.hide();
+                      } else {
+                          final String title = next.getTitle();
+                          actionBar.setTitle(title == null ? appName : title);
+                          toolbarHeight = (int) (getToolBarHeight() / 1.5);
+                          layoutParams.height = toolbarHeight;
+                      }
+                  } else {
+                      showSystemUI();
+                      actionBar.show();
+                      final String title = next != null ? next.getTitle() : null;
+                      actionBar.setTitle(title == null ? appName : title);
+                      toolbarHeight = getToolBarHeight();
+                      layoutParams.height = toolbarHeight;
+                  }
+                  binding.overlayView.setLocation(0, Canvas.getTabBarHeight() + toolbarHeight);
+                  binding.toolbar.setLayoutParams(layoutParams);
+                  invalidateOptionsMenu();
+              }
+
+              private void toast(String text) {
+                  Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+              }
+
+              private boolean canOpenNewSlot() {
+                  if (cells.size() >= MAX_SLOTS) {
+                      toast("\u0110\u00e3 \u0111\u1ea1t t\u1ed1i \u0111a " + MAX_SLOTS + " m\u00e0n");
+                      return false;
+                  }
+                  return true;
+              }
+
+              private boolean hasMemoryForSlot() {
+                  Runtime rt = Runtime.getRuntime();
+                  long used = rt.totalMemory() - rt.freeMemory();
+                  return rt.maxMemory() - used > 48L * 1024 * 1024;
+              }
+
+              private void addSlots(int count) {
+                  if (addingSlots) {
+                      toast("\u0110ang m\u1edf m\u00e0n, ch\u1edd m\u1ed9t ch\u00fat\u2026");
+                      return;
+                  }
+                  SlotSession source = SlotRegistry.focused();
+                  if (source == null || source.appPath == null) {
+                      toast("M\u00e0n \u0111ang tr\u1ed1ng, kh\u00f4ng c\u00f3 game \u0111\u1ec3 nh\u00e2n b\u1ea3n");
+                      return;
+                  }
+                  addingPath = source.appPath;
+                  addingName = source.appName;
+                  pendingSlots = count;
+                  addingSlots = true;
+                  slotHost.post(addOneSlot);
+              }
+
+              private void addOneSlotStep() {
+                  if (pendingSlots > 0 && !isFinishing() && binding != null) {
+                      if (!canOpenNewSlot()) {
+                          pendingSlots = 0;
+                          addingSlots = false;
+                          return;
+                      }
+                      if (!hasMemoryForSlot()) {
+                          pendingSlots = 0;
+                          addingSlots = false;
+                          toast("M\u00e1y s\u1eafp h\u1ebft b\u1ed9 nh\u1edb, kh\u00f4ng m\u1edf th\u00eam m\u00e0n \u0111\u01b0\u1ee3c n\u1eefa");
+                          return;
+                      }
+                      pendingSlots--;
+                      int slot = nextFreeSlot();
+                      if (slot < 0) {
+                          pendingSlots = 0;
+                          addingSlots = false;
+                          return;
+                      }
+                      newCell(slot);
+                      SlotRegistry.setMultiSlot(true);
+                      SlotRegistry.setFocusedSlot(slot);
+                      launchSlot(slot, addingPath, addingName);
+                      if (pendingSlots > 0) {
+                          slotHost.postDelayed(addOneSlot, 120);
+                      } else {
+                          addingSlots = false;
+                      }
+                  } else {
+                      pendingSlots = 0;
+                      addingSlots = false;
+                  }
+              }
+
+              private void closeFocusedSlot() {
+                  if (cells.size() <= 1) {
+                      toast("Ch\u1ec9 c\u00f2n m\u1ed9t c\u1eeda s\u1ed5. D\u00f9ng menu Tho\u00e1t \u0111\u1ec3 \u0111\u00f3ng app.");
+                      return;
+                  }
+                  final int slot = SlotRegistry.getFocusedSlot();
+                  new AlertDialog.Builder(this)
+                          .setMessage("B\u1ea1n c\u00f3 mu\u1ed1n \u0111\u00f3ng c\u1eeda s\u1ed5 n\u00e0y kh\u00f4ng?")
+                          .setNegativeButton(android.R.string.cancel, null)
+                          .setPositiveButton(android.R.string.ok, (d, w) -> confirmCloseSlot(slot))
+                          .show();
+              }
+
+              private void confirmCloseSlot(final int slot) {
+                  final SlotSession session = SlotRegistry.get(slot);
+                  if (session == null) {
+                      // an empty window: just remove it
+                      onSlotClosed(slot, null);
+                      return;
+                  }
+                  toast("\u0110ang \u0111\u00f3ng c\u1eeda s\u1ed5\u2026");
+                  if (session.midletThread == null) {
+                      forceCloseSlot(slot, session);
+                      return;
+                  }
+                  MidletThread.destroySlot(session);
+                  // the game did not exit by itself: close the window anyway
+                  slotHost.postDelayed(() -> forceCloseSlot(slot, session), 3000);
+              }
+
+              private void forceCloseSlot(int slot, SlotSession session) {
+                  if (SlotRegistry.get(slot) != session) {
+                      return;
+                  }
+                  VirtualKeyboard vk = session.getVk();
+                  session.shutdownResources();
+                  if (SlotRegistry.remove(session)) {
+                      onSlotClosed(slot, vk);
+                  }
+              }
+
+              /** Called on the UI thread after the game of a window has finished. */
+              public void onSlotClosed(int slot, VirtualKeyboard vk) {
+                  if (binding == null || isFinishing()) {
+                      return;
+                  }
+                  if (vk != null) {
+                      binding.overlayView.removeLayer(vk);
+                  }
+                  SlotCell cell = cellOf(slot);
+                  if (cell != null) {
+                      cell.removeAllViews();
+                      if (cells.size() > 1) {
+                          cells.remove(cell);
+                      } else {
+                          cell.showPlaceholder();
+                      }
+                  }
+                  if (cells.size() <= 1) {
+                      SlotRegistry.setMultiSlot(false);
+                  }
+                  if (SlotRegistry.getFocusedSlot() == slot) {
+                      java.util.List<SlotSession> all = SlotRegistry.all();
+                      if (!all.isEmpty()) {
+                          SlotRegistry.setFocusedSlot(all.get(0).slot);
+                      } else if (!cells.isEmpty()) {
+                          SlotRegistry.setFocusedSlot(cells.get(0).slot);
+                      }
+                  }
+                  showFocusedSlot();
+                  onSlotFocusChanged();
+              }
+
+              private void pickGameForNewSlot() {
+                  showGamePicker("Ch\u1ecdn game m\u1edf \u1edf c\u1eeda s\u1ed5 m\u1edbi", new GamePicked() {
+                      @Override
+                      public void onPicked(String path, String name) {
+                          openGameInNewSlot(path, name);
+                      }
+                  });
+              }
+
+              private void showSlotGamePicker(final int slot) {
+                  showGamePicker("Ch\u1ecdn game cho m\u00e0n " + (slot + 1), new GamePicked() {
+                      @Override
+                      public void onPicked(String path, String name) {
+                          launchSlot(slot, path, name);
+                      }
+                  });
+              }
+
+              private void openGameInNewSlot(String path, String name) {
+                  if (isFinishing() || !canOpenNewSlot()) {
+                      return;
+                  }
+                  if (!hasMemoryForSlot()) {
+                      toast("M\u00e1y s\u1eafp h\u1ebft b\u1ed9 nh\u1edb, kh\u00f4ng m\u1edf th\u00eam m\u00e0n \u0111\u01b0\u1ee3c n\u1eefa");
+                      return;
+                  }
+                  int slot = nextFreeSlot();
+                  if (slot < 0) {
+                      return;
+                  }
+                  newCell(slot);
+                  SlotRegistry.setMultiSlot(true);
+                  SlotRegistry.setFocusedSlot(slot);
+                  launchSlot(slot, path, name);
+                  if (SlotRegistry.get(slot) == null) {
+                      onSlotClosed(slot, null);
+                  }
+              }
+
+              private static String titleOf(File dir) {
+                  File mf = new File(dir, Config.MIDLET_MANIFEST_FILE);
+                  if (mf.isFile()) {
+                      try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(mf))) {
+                          String line;
+                          while ((line = r.readLine()) != null) {
+                              if (line.startsWith("MIDlet-Name:")) {
+                                  String t = line.substring(12).trim();
+                                  if (!t.isEmpty()) {
+                                      return t;
+                                  }
+                              }
+                          }
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  return dir.getName();
+              }
+
+              private void showGamePicker(String title, final GamePicked callback) {
+                  final File[] dirs = new File(Config.getAppDir()).listFiles(File::isDirectory);
+                  if (dirs == null || dirs.length == 0) {
+                      toast("Ch\u01b0a c\u00f3 game n\u00e0o \u0111\u01b0\u1ee3c c\u00e0i");
+                      return;
+                  }
+                  Arrays.sort(dirs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+                  final String[] names = new String[dirs.length];
+                  for (int i = 0; i < dirs.length; i++) {
+                      names[i] = titleOf(dirs[i]);
+                  }
+                  new AlertDialog.Builder(this)
+                          .setTitle(title)
+                          .setItems(names, (d, which) -> callback.onPicked(dirs[which].getPath(), names[which]))
+                          .show();
+              }
+
+              private boolean hasGameConfig(String path) {
+                  File dir = new File(path);
+                  File converted = dir.getParentFile();
+                  if (converted == null || converted.getParent() == null) {
+                      return false;
+                  }
+                  return new File(converted.getParent() + Config.MIDLET_CONFIGS_DIR + dir.getName()).exists();
+              }
+
+              private void launchSlot(int slot, String path, String name) {
+                  SlotCell cell = cellOf(slot);
+                  if (cell == null) {
+                      return;
+                  }
+                  if (!hasGameConfig(path)) {
+                      toast("Game " + name + " ch\u01b0a c\u00f3 c\u1ea5u h\u00ecnh. H\u00e3y m\u1edf game n\u00e0y m\u1ed9t l\u1ea7n t\u1eeb danh s\u00e1ch game tr\u01b0\u1edbc.");
+                      return;
+                  }
+                  SlotSession session = null;
+                  try {
+                      session = SlotRegistry.create(slot);
+                      session.initializeApp(path, name);
+                      SlotRegistry.bind(session);
+                      cell.clearPlaceholder();
+                      session.container = cell;
+                      MicroLoader loader = new MicroLoader(this, path);
+                      if (!loader.init()) {
+                          throw new IllegalStateException("no config");
+                      }
+                      loader.applySessionConfiguration();
+                      loader.applyKeyboardConfiguration();
+                      session.microLoader = loader;
+                      SlotRegistry.setFocusedSlot(slot);
+                      showFocusedSlot();
+                      onSlotFocusChanged();
+                      loadMIDlet(loader);
+                      MidletThread.resumeApp();
+                  } catch (Throwable t) {
+                      t.printStackTrace();
+                      toast("Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c m\u00e0n " + (slot + 1));
+                      if (session != null) {
+                          VirtualKeyboard vk = session.getVk();
+                          session.shutdownResources();
+                          SlotRegistry.remove(session);
+                          if (vk != null && binding != null) {
+                              binding.overlayView.removeLayer(vk);
+                          }
+                      }
+                      cell.removeAllViews();
+                      cell.showPlaceholder();
+                  }
+              }
+
+              private class SetCurrentEvent extends SimpleEvent {
+                  private final SlotSession session;
+                  private final Displayable current;
+                  private final Displayable next;
+
+                  private SetCurrentEvent(SlotSession session, Displayable current, Displayable next) {
+                      this.session = session;
+                      this.current = current;
+                      this.next = next;
+                  }
+
+                  @Override
+                  public void process() {
+                      if (binding == null) {
+                          return;
+                      }
+                      boolean focused = session.slot == SlotRegistry.getFocusedSlot();
+                      if (focused) {
+                          closeOptionsMenu();
+                      }
+                      if (current != null) {
+                          current.clearDisplayableView();
+                      }
+                      if (next instanceof Alert) {
+                          return;
+                      }
+                      FrameLayout container = session.container;
+                      if (container == null) {
+                          return;
+                      }
+                      container.removeAllViews();
+                      if (focused) {
+                          applyChrome(next);
+                      }
+                      if (next != null) {
+                          container.addView(next.getDisplayableView());
+                      }
+                  }
+              }
+
+          ''')
+          replace_between(MA, "\tprivate class SetCurrentEvent extends SimpleEvent {", "\t@Override\n\tprotected void onDestroy() {",
+                          SLOT_METHODS, "private void showSlotGamePicker(")
+
           print("done")
           PYEOF
       - name: Create signing config
@@ -889,3 +2965,4 @@ jobs:
         with:
           name: j2me-loader-1.8.2-host-port-apk
           path: app/build/outputs/apk/play/release/*.apk
+              
