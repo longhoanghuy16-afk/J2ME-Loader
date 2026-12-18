@@ -1,4 +1,4 @@
-name: Build APK 1.8.2 host/port + NST keypad + NST tabs v14
+name: Build APK 1.8.2 host/port + NST keypad + NST tabs v16
 
 on:
   workflow_dispatch:
@@ -940,11 +940,6 @@ jobs:
                           if (state != UNINITIALIZED) {
                               break;
                           }
-                          // loading a game is heavy: keep it from stealing CPU from the UI
-                          final boolean lower = SlotRegistry.count() > 1;
-                          if (lower) {
-                              Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
-                          }
                           try {
                               midlet = microLoader.loadMIDlet(this.mainClass);
                               state = PAUSED;
@@ -954,10 +949,6 @@ jobs:
                                   break;
                               }
                               throw new RuntimeException("Init midlet failed", t);
-                          } finally {
-                              if (lower) {
-                                  Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT);
-                              }
                           }
                           break;
                       case START:
@@ -2188,9 +2179,40 @@ jobs:
                           FileUtils.clearDirectory(cacheDir);
                       }
                   }'''), "SlotRegistry.count() <= 1")
-          jedit(ML, "            File dexOptDir = new File(codeCacheDir, Config.DEX_OPT_CACHE_DIR);",
-               "            File dexOptDir = new File(codeCacheDir, Config.DEX_OPT_CACHE_DIR + SlotRegistry.dirSuffix());",
-               "DEX_OPT_CACHE_DIR + SlotRegistry.dirSuffix()")
+          jedit(ML, '''            File dexOptDir = new File(codeCacheDir, Config.DEX_OPT_CACHE_DIR);
+                      if (dexOptDir.exists()) {
+                          FileUtils.clearDirectory(dexOptDir);
+                      } else if (!dexOptDir.mkdir()) {
+                          throw new IOException("Can't create directory: [" + dexOptDir + ']');
+                      }
+                      if (SDK_INT >= UPSIDE_DOWN_CAKE) {
+                          File dexCache = new File(dexOptDir, appDirName);
+                          FilesKt.copyTo(dexSource, dexCache, true, ConstantsKt.DEFAULT_BUFFER_SIZE);
+                          if (!dexCache.setReadOnly()) {
+                              throw new IOException("Can't set readOnly flag for dex cache file");
+                          }
+                          dexSource = dexCache;
+                      }''',
+               '''            File dexOptDir = new File(codeCacheDir, Config.DEX_OPT_CACHE_DIR);
+                      // only the first window cleans the cache; the others reuse it (faster to open)
+                      boolean firstWindow = SlotRegistry.count() <= 1;
+                      if (dexOptDir.exists()) {
+                          if (firstWindow) {
+                              FileUtils.clearDirectory(dexOptDir);
+                          }
+                      } else if (!dexOptDir.mkdir() && !dexOptDir.exists()) {
+                          throw new IOException("Can't create directory: [" + dexOptDir + ']');
+                      }
+                      if (SDK_INT >= UPSIDE_DOWN_CAKE) {
+                          File dexCache = new File(dexOptDir, appDirName);
+                          if (firstWindow || !dexCache.isFile() || dexCache.length() != dexSource.length()) {
+                              FilesKt.copyTo(dexSource, dexCache, true, ConstantsKt.DEFAULT_BUFFER_SIZE);
+                              if (!dexCache.setReadOnly()) {
+                                  throw new IOException("Can't set readOnly flag for dex cache file");
+                              }
+                          }
+                          dexSource = dexCache;
+                      }''', "boolean firstWindow")
           jedit(ML, java('''    private void setProperties() {
                   final Locale defaultLocale = Locale.getDefault();
                   final String country = defaultLocale.getCountry();
@@ -2709,6 +2731,10 @@ jobs:
                       SlotRegistry.bind(f);
                   }
                   current = f != null ? f.current : null;
+                  if (!(current instanceof Canvas)) {
+                      // no game screen yet: the keyboard is not laid out, do not draw it
+                      binding.overlayView.setVisibility(false);
+                  }
                   int focusedSlot = SlotRegistry.getFocusedSlot();
                   for (SlotSession s : SlotRegistry.all()) {
                       VirtualKeyboard vk = s.getVk();
@@ -2820,7 +2846,7 @@ jobs:
                       SlotRegistry.setFocusedSlot(slot);
                       launchSlot(slot, addingPath, addingName);
                       if (pendingSlots > 0) {
-                          slotHost.postDelayed(addOneSlot, 120);
+                          slotHost.post(addOneSlot);
                       } else {
                           addingSlots = false;
                       }
