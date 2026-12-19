@@ -1,4 +1,4 @@
-name: Build APK 1.8.2 host/port + NST keypad + NST tabs v16
+name: Build APK 1.8.2 host/port + NST keypad + NST tabs v17
 
 on:
   workflow_dispatch:
@@ -1346,6 +1346,17 @@ jobs:
                   this.networkSession = new NetworkSession(slot);
               }
 
+              /** FPS limit of this window: -1 = not set (use the global value), 0 = unlimited. */
+              private volatile int fpsLimit = -1;
+
+              public int getFpsLimit() {
+                  return fpsLimit;
+              }
+
+              public void setFpsLimit(int fps) {
+                  this.fpsLimit = fps;
+              }
+
               public NetworkSession network() {
                   return networkSession;
               }
@@ -2273,6 +2284,7 @@ jobs:
                       } else {
                           org.microemu.cldc.socket.HostOverride.clear();
                       }
+                      Canvas.setLimitFps(params.fpsLimit);
                       setProperties(false);
                       final String[] propLines = params.systemProperties.split("\\n");
                       for (String line : propLines) {
@@ -2475,6 +2487,67 @@ jobs:
           jedit(CH, "import javax.microedition.shell.AppClassLoader;",
                "import javax.microedition.shell.AppClassLoader;\nimport javax.microedition.shell.SlotRegistry;\nimport javax.microedition.shell.SlotSession;",
                "shell.SlotSession;")
+
+
+          # ------------------------------------------------------- per-window FPS limit
+          jedit(C, "    private long lastFrameTime = System.currentTimeMillis();",
+               java('''    private long lastFrameTime = System.currentTimeMillis();
+              private long lastFrameTimeNs = System.nanoTime();'''), "lastFrameTimeNs = System.nanoTime();")
+          jedit(C, java('''    public static void setLimitFps(int fpsLimit) {
+                  if (fpsLimit == 0 && (graphicsMode == 1 || graphicsMode == 2)) {
+                      // hack for async redraw
+                      fpsLimit = 1000;
+                  }
+                  Canvas.fpsLimit = fpsLimit;
+              }'''),
+               java('''    public static void setLimitFps(int fpsLimit) {
+                  if (fpsLimit == 0 && (graphicsMode == 1 || graphicsMode == 2)) {
+                      // hack for async redraw
+                      fpsLimit = 1000;
+                  }
+                  // the limit belongs to one game window
+                  SlotSession target = SlotRegistry.bound();
+                  if (target == null) {
+                      target = SlotRegistry.focused();
+                  }
+                  if (target != null) {
+                      target.setFpsLimit(fpsLimit);
+                  } else {
+                      Canvas.fpsLimit = fpsLimit;
+                  }
+              }
+
+              private int effectiveFpsLimit() {
+                  Display d = getOwnerDisplay();
+                  if (d != null) {
+                      SlotSession s = d.getOwnerSession();
+                      if (s != null && s.getFpsLimit() >= 0) {
+                          return s.getFpsLimit();
+                      }
+                  }
+                  return fpsLimit;
+              }'''), "private int effectiveFpsLimit()")
+          jedit(C, java('''    private void limitFps() {
+                  if (fpsLimit <= 0) return;
+                  try {
+                      long millis = (1000 / fpsLimit) - (System.currentTimeMillis() - lastFrameTime);
+                      if (millis > 0) Thread.sleep(millis);
+                  } catch (InterruptedException e) {
+                      e.printStackTrace();
+                  }
+                  lastFrameTime = System.currentTimeMillis();
+              }'''),
+               java('''    private void limitFps() {
+                  int limit = effectiveFpsLimit();
+                  if (limit <= 0) return;
+                  try {
+                      long ns = (1000000000L / limit) - (System.nanoTime() - lastFrameTimeNs);
+                      if (ns > 0) Thread.sleep(ns / 1000000L, (int) (ns % 1000000L));
+                  } catch (InterruptedException e) {
+                      e.printStackTrace();
+                  }
+                  lastFrameTimeNs = System.nanoTime();
+              }'''), "long ns = (1000000000L / limit)")
 
           # ------------------------------------------------------------ MicroActivity
           MA = SH + "MicroActivity.java"
@@ -2798,12 +2871,6 @@ jobs:
                   return true;
               }
 
-              private boolean hasMemoryForSlot() {
-                  Runtime rt = Runtime.getRuntime();
-                  long used = rt.totalMemory() - rt.freeMemory();
-                  return rt.maxMemory() - used > 48L * 1024 * 1024;
-              }
-
               private void addSlots(int count) {
                   if (addingSlots) {
                       toast("\u0110ang m\u1edf m\u00e0n, ch\u1edd m\u1ed9t ch\u00fat\u2026");
@@ -2826,12 +2893,6 @@ jobs:
                       if (!canOpenNewSlot()) {
                           pendingSlots = 0;
                           addingSlots = false;
-                          return;
-                      }
-                      if (!hasMemoryForSlot()) {
-                          pendingSlots = 0;
-                          addingSlots = false;
-                          toast("M\u00e1y s\u1eafp h\u1ebft b\u1ed9 nh\u1edb, kh\u00f4ng m\u1edf th\u00eam m\u00e0n \u0111\u01b0\u1ee3c n\u1eefa");
                           return;
                       }
                       pendingSlots--;
@@ -2949,10 +3010,6 @@ jobs:
 
               private void openGameInNewSlot(String path, String name) {
                   if (isFinishing() || !canOpenNewSlot()) {
-                      return;
-                  }
-                  if (!hasMemoryForSlot()) {
-                      toast("M\u00e1y s\u1eafp h\u1ebft b\u1ed9 nh\u1edb, kh\u00f4ng m\u1edf th\u00eam m\u00e0n \u0111\u01b0\u1ee3c n\u1eefa");
                       return;
                   }
                   int slot = nextFreeSlot();
@@ -3122,6 +3179,9 @@ jobs:
           replace_between(MA, "\tprivate class SetCurrentEvent extends SimpleEvent {", "\t@Override\n\tprotected void onDestroy() {",
                           SLOT_METHODS, "private void showSlotGamePicker(")
 
+          # the FPS dialog acts on the focused window
+          jedit_all(MA, "microLoader.setLimitFps(", "focusedLoader().setLimitFps(", "focusedLoader().setLimitFps(")
+
           # ------------------------------------------- sockets are closed with their window
           OS = "java/org/microemu/cldc/"
           jedit(OS + "socket/SocketConnection.java", '''    public SocketConnection(String host, int port) throws IOException {
@@ -3193,4 +3253,3 @@ jobs:
         with:
           name: j2me-loader-1.8.2-host-port-apk
           path: app/build/outputs/apk/play/release/*.apk
-
